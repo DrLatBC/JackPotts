@@ -8,6 +8,7 @@ version = "0.2.0-beta"
 requires-python = ">=3.12"
 dependencies = [
     "httpx",
+    "websocket-client>=1.8",
 ]
 
 [project.optional-dependencies]

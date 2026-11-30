@@ -7,7 +7,8 @@ own profile with everything unlocked, then runs ``rl.stream`` (the model player,
 .venv-rl) against it. Both children sit in this process's kill-on-exit job, so if the launcher
 dies the game closes with it. The control panel's Stream tab starts this.
 
-Serves the overlay (``balatro_bot.overlay``) for OBS on OVERLAY_PORT while it runs.
+Serves the overlay (``balatro_bot.overlay``) for OBS on OVERLAY_PORT while it runs, and
+runs the Twitch bot (``balatro_bot.twitch``) when the panel's Twitch settings have it on.
 
 The stream is a job (``balatro_bot.jobs``, folder ``bot_log/model_stream/``): this writes
 its status (phase starting / running / stopping / stopped / failed, with pids and
@@ -23,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from balatro_bot import game_server, jobs, overlay
+from balatro_bot import game_server, jobs, overlay, twitch
 from balatro_bot.config import REPO, venv_python
 
 STREAM_PORT = 12340
@@ -65,7 +66,10 @@ def run(args) -> int:
     server = game_server.LiveGame(visible=True, profile="unlocked", log=game_log)
     game = server.start(args.port, flags)
     player = None
+    chat_bot = None
     try:
+        if twitch.enabled():
+            chat_bot = twitch.start(job.folder)
         deadline = time.time() + GAME_START_TIMEOUT
         while not server.health(args.port):
             if game.poll() is not None or time.time() > deadline or job.asked("stop"):
@@ -101,6 +105,10 @@ def run(args) -> int:
         if player is not None and player.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(player.pid)], capture_output=True)
         server.stop(game)
+        if chat_bot is not None:
+            thread, stop = chat_bot
+            stop.set()
+            thread.join(timeout=5)
         job.clear()
         if overlay_server is not None:
             overlay_server.shutdown()
