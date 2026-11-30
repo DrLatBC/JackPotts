@@ -81,10 +81,10 @@ def test_a_game_is_worth_its_blinds_cleared_plus_the_win_bonus(model):
 
 
 def _step(won_before, *, beaten=False, boss=False, won_now=None, move=ActionType.PlayHand,
-          chips=0.0, target=300):
+          chips=0.0, target=300, ante=1):
     from types import SimpleNamespace
     return SimpleNamespace(prev=SimpleNamespace(won=won_before, blind_chips=target),
-                           curr=SimpleNamespace(chips=chips), blind_beaten=beaten,
+                           curr=SimpleNamespace(chips=chips), blind_beaten=beaten, blind_ante=ante,
                            boss_beaten=boss, run_won=bool(won_now) and not won_before,
                            action=SimpleNamespace(action_type=move))
 
@@ -105,6 +105,14 @@ def test_overkill_pays_the_log_of_score_over_target_capped():
     assert points(_step(False, beaten=True, chips=200), 0.0, 1.0, 0.01) == pytest.approx(1 / 3)
     assert points(_step(False, move=ActionType.SkipBlind, chips=9000), 0.0, 1.0, 0.01) == pytest.approx(1 / 3)
     assert points(_step(False, beaten=True, chips=9000), 0.0, 1.0) == pytest.approx(1 / 3)
+
+
+def test_overkill_by_ante_weights_the_log_by_ante_over_8():
+    beaten = dict(beaten=True, chips=300 * math.e ** 2)
+    assert points(_step(False, ante=2, **beaten), 0.0, 1.0, 0.2, True) == pytest.approx(1 / 3 + 0.2 * 2 * 2 / 8)
+    assert points(_step(False, ante=8, **beaten), 0.0, 1.0, 0.2, True) == pytest.approx(1 / 3 + 0.2 * 2)
+    assert points(_step(True, ante=12, **beaten), 0.0, 1.0, 0.2, True) == pytest.approx(1 / 3 + 0.2 * 2)
+    assert points(_step(False, ante=2, **beaten), 0.0, 1.0, 0.2) == pytest.approx(1 / 3 + 0.2 * 2)
 
 
 def test_endless_blinds_earn_a_third_of_the_endless_bonus_each():

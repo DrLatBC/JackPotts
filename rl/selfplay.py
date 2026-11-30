@@ -11,7 +11,8 @@ endless bonus a won game plays on into endless mode, each blind beaten or skippe
 earning a third of the bonus. With ``overkill`` above 0, a beaten blind also earns
 ``overkill`` times the natural log of its score over target, the log capped at
 ``OVERKILL_CAP``: a small, ever-growing pull toward bigger engines that never outweighs
-the blind itself.
+the blind itself. With ``overkill_by_ante`` that is weighted by the blind's ante over 8
+(endless antes count as 8), so the margin pays most where thin margins lose runs.
 """
 
 from __future__ import annotations
@@ -41,17 +42,18 @@ infinity)."""
 
 
 def points(t: Transition, win_bonus: float = WIN_BONUS, endless_bonus: float = ENDLESS_BONUS,
-           overkill: float = OVERKILL) -> float:
+           overkill: float = OVERKILL, overkill_by_ante: bool = False) -> float:
     """The points one step earns: before the win, a third per blind beaten or skipped and
     the win bonus on the step that wins; after it, a third of ``endless_bonus`` per blind
     beaten or skipped. A beaten blind adds ``overkill`` times the log of its score over
-    target."""
+    target, times its ante over 8 (at most 1) with ``overkill_by_ante``."""
     passed = t.blind_beaten or t.action.action_type == ActionType.SkipBlind
     earned = (endless_bonus if t.prev.won else 1.0) / 3 if passed else 0.0
     if not t.prev.won and t.run_won:
         earned += win_bonus
     if overkill and t.blind_beaten:
-        earned += overkill * overkill_log(t.curr.chips, t.prev.blind_chips)
+        weight = min(t.blind_ante, WIN_ANTE - 1) / (WIN_ANTE - 1) if overkill_by_ante else 1.0
+        earned += overkill * weight * overkill_log(t.curr.chips, t.prev.blind_chips)
     return earned
 
 
@@ -114,9 +116,9 @@ class SelfPlay:
     def __init__(self, run: str, *, seed: int = 0, first: int = 0,
                  max_steps: int = MAX_STEPS, deck: str = DECK, stake: int = STAKE,
                  win_bonus: float = WIN_BONUS, endless_bonus: float = ENDLESS_BONUS,
-                 overkill: float = OVERKILL) -> None:
+                 overkill: float = OVERKILL, overkill_by_ante: bool = False) -> None:
         self.run = run
-        self.overkill = overkill
+        self.overkill, self.overkill_by_ante = overkill, overkill_by_ante
         self.max_steps = max_steps
         self.deck, self.stake, self.win_bonus = deck, stake, win_bonus
         self.endless_bonus = endless_bonus
@@ -150,7 +152,8 @@ class SelfPlay:
                     action, card_target=put_in_order(slot["info"]["game"], action.card_target))
             _, terminated, truncated, _, info = slot["env"].step(played)
             reward[k] = points(Transition.from_step(played, terminated, truncated, info),
-                               self.win_bonus, self.endless_bonus, self.overkill)
+                               self.win_bonus, self.endless_bonus, self.overkill,
+                               self.overkill_by_ante)
             slot["info"] = info
             slot["steps"] += 1
             slot["points"] += float(reward[k])

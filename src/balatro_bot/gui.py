@@ -56,7 +56,7 @@ DEFAULTS = {"instances": 6, "games": 2000, "deck": "BLUE", "stake": "WHITE",
             "train_run": "", "train_copy": "b187", "train_hours": 1.0, "train_beta": 0.1,
             "train_method": "BRANCHES", "train_bonus": 0.0, "train_endless": 1.0, "train_deck": "BLUE", "train_stake": "WHITE",
             "train_decisions": learning.DECISIONS, "train_change": learning.CHANGE,
-            "train_overkill": 0.01, "train_starts": 0.25, "train_pool": 200,
+            "train_overkill": 0.01, "train_overkill_by_ante": False, "train_starts": 0.25, "train_pool": 200,
             "train_workers": 4,
             "stream_source": "", "stream_checkpoint": "latest", "stream_deck": "BLUE",
             "stream_stake": "WHITE", "stream_delay": 1.5}
@@ -1019,6 +1019,7 @@ class TrainTab(tk.Frame):
             "train_change": tk.DoubleVar(value=s["train_change"]),
             "train_endless": tk.DoubleVar(value=s["train_endless"]),
             "train_overkill": tk.DoubleVar(value=s["train_overkill"]),
+            "train_overkill_by_ante": tk.BooleanVar(value=s["train_overkill_by_ante"]),
             "train_starts": tk.DoubleVar(value=s["train_starts"]),
             "train_pool": tk.IntVar(value=s["train_pool"]),
             "train_workers": tk.IntVar(value=s["train_workers"]),
@@ -1046,6 +1047,8 @@ class TrainTab(tk.Frame):
                                    textvariable=self.vars["train_change"])
         overkill_input = ttk.Spinbox(controls, from_=0, to=1, increment=0.005, width=6,
                                      textvariable=self.vars["train_overkill"])
+        by_ante_input = ttk.Checkbutton(controls, variable=self.vars["train_overkill_by_ante"],
+                                        style="Card.TCheckbutton")
         starts_input = ttk.Spinbox(controls, from_=0, to=1, increment=0.05, width=5,
                                    textvariable=self.vars["train_starts"])
         pool_input = ttk.Spinbox(controls, from_=128, to=5000, increment=50, width=6,
@@ -1061,7 +1064,7 @@ class TrainTab(tk.Frame):
                                     textvariable=self.vars["train_stake"]))],
             [("METHOD", method_input), ("DECISIONS", self.decisions_input), ("CHANGE", change_input),
              ("BETA", self.beta_input), ("WIN BONUS", bonus_input), ("ENDLESS", endless_input)],
-            [("OVERKILL", overkill_input), ("STARTS", starts_input), ("POOL", pool_input),
+            [("OVERKILL", overkill_input), ("BY ANTE", by_ante_input), ("STARTS", starts_input), ("POOL", pool_input),
              ("WORKERS", workers_input)],
         ]
         self.inputs = []
@@ -1078,6 +1081,7 @@ class TrainTab(tk.Frame):
                           "Branches: single decisions are replayed on a copy of the game and the "
                           "better move is learned.")
         tip(overkill_input, "Points per natural log of a beaten blind's score over its target")
+        tip(by_ante_input, "Weight the overkill points by the blind's ante over 8")
         tip(starts_input, "Branches: share of new games started just before one of the best hands "
                           "played so far (0: off)")
         tip(pool_input, "Branches: how many of the best starting points are kept")
@@ -1171,7 +1175,7 @@ class TrainTab(tk.Frame):
             self.vars["train_save"].set(save)
             for key in ("train_hours", "train_beta", "train_method", "train_bonus", "train_deck", "train_stake",
                         "train_decisions", "train_change", "train_endless", "train_overkill",
-                        "train_starts", "train_pool", "train_workers"):
+                        "train_overkill_by_ante", "train_starts", "train_pool", "train_workers"):
                 self.vars[key].set(s[key])
         self.refresh()
 
@@ -1202,6 +1206,7 @@ class TrainTab(tk.Frame):
                 "train_change": float(self.vars["train_change"].get()),
                 "train_endless": float(self.vars["train_endless"].get()),
                 "train_overkill": float(self.vars["train_overkill"].get()),
+                "train_overkill_by_ante": bool(self.vars["train_overkill_by_ante"].get()),
                 "train_starts": float(self.vars["train_starts"].get()),
                 "train_pool": int(self.vars["train_pool"].get()),
                 "train_workers": int(self.vars["train_workers"].get()),
@@ -1348,6 +1353,7 @@ class TrainTab(tk.Frame):
             fields = {"method": "train_method", "win bonus": "train_bonus", "endless bonus": "train_endless",
                       "deck": "train_deck", "stake": "train_stake", "decisions": "train_decisions",
                       "change": "train_change", "overkill": "train_overkill",
+                      "overkill by ante": "train_overkill_by_ante",
                       "start share": "train_starts", "start pool": "train_pool",
                       "workers": "train_workers"}
             shown += [(var, row[key]) for key, var in fields.items() if row.get(key) is not None]

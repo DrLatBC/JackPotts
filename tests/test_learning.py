@@ -79,6 +79,14 @@ def test_a_branch_run_takes_overkill_and_big_starts_from_the_panel():
     assert (old["--overkill"], old["--start-share"], old["--start-pool"]) == ("0.0", "0.0", "200")
 
 
+def test_overkill_by_ante_is_a_flag_from_the_panel_and_kept_on_resume():
+    cmd = learning.train_command({**SETTINGS, "train_overkill": 0.2, "train_overkill_by_ante": True})
+    assert cmd[cmd.index("--overkill") + 1] == "0.2" and "--overkill-by-ante" in cmd
+    assert "--overkill-by-ante" not in learning.train_command(SETTINGS)
+    assert "--overkill-by-ante" in learning.resume_command({"run": "r", "overkill_by_ante": True})
+    assert learning.run_settings({"overkill_by_ante": True})["overkill by ante"] is True
+
+
 def test_a_branch_run_takes_its_play_workers_from_the_panel():
     cmd = learning.train_command({**SETTINGS, "train_method": "BRANCHES", "train_workers": 4})
     assert cmd[cmd.index("--workers") + 1] == "4"
@@ -90,13 +98,13 @@ def test_a_runs_settings_come_from_its_saved_args_with_the_old_defaults():
     got = learning.run_settings({"branch_rate": 0.05, "deck": "RED", "stake": "GOLD", "win_bonus": 16.0,
                                  "decisions_per_step": 6000})
     assert got == {"method": "BRANCHES", "deck": "RED", "stake": "GOLD", "win bonus": 16.0, "decisions": 6000,
-                   "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "start share": 0.0,
+                   "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "overkill by ante": False, "start share": 0.0,
                    "start pool": 200, "workers": 1}
     got = learning.run_settings({"branch_rate": 0.05})
     assert got["decisions"] == 2000
     got = learning.run_settings({"plays": 4, "branch_rate": 0.0})
     assert got == {"method": "SAME SEED", "deck": "BLUE", "stake": "WHITE", "win bonus": 8.0, "decisions": None,
-                   "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "start share": None,
+                   "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "overkill by ante": False, "start share": None,
                    "start pool": None, "workers": None}
     got = learning.run_settings({"branch_rate": 0.05, "overkill": 0.01, "start_share": 0.25, "start_pool": 300})
     assert (got["overkill"], got["start share"], got["start pool"]) == (0.01, 0.25, 300)

@@ -22,7 +22,8 @@ from its start on those states (``one_step``'s ``pull``).
 ``--deck`` and ``--stake`` (the panel's names) set what the run plays and is evaluated on;
 ``--win-bonus`` the points a win adds on top of a third per blind beaten; ``--endless-bonus``
 (above 0) plays won games on into endless mode at that many points per endless ante;
-``--overkill`` adds that many points per natural log of a beaten blind's score over target.
+``--overkill`` adds that many points per natural log of a beaten blind's score over target;
+``--overkill-by-ante`` weights it by the blind's ante over 8.
 With ``--start-share`` that share of new main lines start from the big-starts pool
 (``rl.starts``, ``--start-pool`` entries, saved with the run).
 
@@ -299,7 +300,8 @@ def train(args) -> int:
                 pool.load(out / POOL_FILE)
         branch_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
                          stake=stake, win_bonus=args.win_bonus, endless_bonus=args.endless_bonus,
-                         overkill=args.overkill, rate=args.branch_rate, draws=args.draws,
+                         overkill=args.overkill, overkill_by_ante=args.overkill_by_ante,
+                         rate=args.branch_rate, draws=args.draws,
                          pool=pool, start_share=args.start_share)
         games = (ParallelPlay(args.run, workers=args.workers, threads=args.worker_threads, **branch_kw)
                  if args.workers > 1 else BranchPlay(args.run, **branch_kw))
@@ -307,14 +309,15 @@ def train(args) -> int:
     else:
         games = SelfPlay(args.run, seed=args.seed + state["updates"], first=state["next_seed"],
                          deck=deck, stake=stake, win_bonus=args.win_bonus,
-                         endless_bonus=args.endless_bonus, overkill=args.overkill)
+                         endless_bonus=args.endless_bonus, overkill=args.overkill,
+                         overkill_by_ante=args.overkill_by_ante)
     rng = np.random.default_rng(args.seed + state["updates"])
     eval_seeds = [(eval_seed(i), deck, stake) for i in range(1, args.eval_games + 1)]
     report(status, phase="running", copy=meta["copy"], beta=state["beta"], doing="playing",
            method="BRANCHES" if args.branch_rate else "SAME SEED", deck=args.deck, stake=args.stake,
            decisions=args.decisions_per_step if args.branch_rate else None,
            **{"win bonus": args.win_bonus, "endless bonus": args.endless_bonus,
-              "overkill": args.overkill,
+              "overkill": args.overkill, "overkill by ante": args.overkill_by_ante,
               **({"start share": args.start_share, "start pool": args.start_pool,
                   "workers": args.workers}
                  if args.branch_rate else {})}, **progress(state, args), **last_numbers(log_path),
@@ -651,6 +654,8 @@ def main() -> int:
                     help="points per endless ante, a third per blind (0: games end at the win)")
     tr.add_argument("--overkill", type=float, default=OVERKILL,
                     help="points per natural log of a beaten blind's score over target")
+    tr.add_argument("--overkill-by-ante", action="store_true",
+                    help="weight the overkill points by the blind's ante over 8")
     tr.add_argument("--start-share", type=float, default=0.0,
                     help="with --branch-rate: share of new games started from the big-starts pool "
                          "(rl.starts; 0: off)")

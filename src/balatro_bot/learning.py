@@ -130,6 +130,7 @@ def train_command(settings: dict) -> list[str]:
             "--target-change", str(settings.get("train_change", CHANGE)), "--win-bonus", str(settings["train_bonus"]),
             "--endless-bonus", str(settings.get("train_endless", ENDLESS)),
             "--overkill", str(settings.get("train_overkill", OVERKILL)),
+            *(["--overkill-by-ante"] if settings.get("train_overkill_by_ante") else []),
             "--deck", settings["train_deck"], "--stake", settings["train_stake"],
             *TRAIN_FIXED, *METHOD_FIXED[method], *branch]
 
@@ -143,7 +144,8 @@ def _fixed_args() -> dict:
 
 
 def run_settings(args: dict) -> dict:
-    """A run's method, deck, stake, win and endless bonuses, overkill, change limit and (a
+    """A run's method, deck, stake, win and endless bonuses, overkill (and whether it is
+    weighted by ante), change limit and (a
     branch run's) decisions per step, big starts and play workers from the args its state.json saved; a
     run from before those options played same-seed on Blue/White with bonus 8 and stopped
     at its win."""
@@ -152,6 +154,7 @@ def run_settings(args: dict) -> dict:
             "deck": args.get("deck", "BLUE"), "stake": args.get("stake", "WHITE"),
             "win bonus": args.get("win_bonus", 8.0), "endless bonus": args.get("endless_bonus", ENDLESS), "change": args.get("target_change", CHANGE),
             "overkill": args.get("overkill", OVERKILL),
+            "overkill by ante": args.get("overkill_by_ante", False),
             "decisions": args.get("decisions_per_step", DECISIONS) if branch else None,
             "start share": args.get("start_share", STARTS) if branch else None,
             "start pool": args.get("start_pool", POOL) if branch else None,

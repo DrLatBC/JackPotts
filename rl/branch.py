@@ -103,10 +103,11 @@ class BranchPlay:
                  stake: int = STAKE, win_bonus: float = WIN_BONUS, rate: float = 0.05,
                  draws: int = 4, mains: int = 64, max_steps: int = MAX_STEPS,
                  endless_bonus: float = ENDLESS_BONUS, overkill: float = OVERKILL,
-                 pool: starts.StartPool | None = None, start_share: float = 0.0,
+                 overkill_by_ante: bool = False, pool: starts.StartPool | None = None, start_share: float = 0.0,
                  stride: int = 1, first_start: int = 0) -> None:
         self.run, self.deck, self.stake, self.win_bonus = run, deck, stake, win_bonus
         self.endless_bonus, self.overkill = endless_bonus, overkill
+        self.overkill_by_ante = overkill_by_ante
         self.pool, self.start_share = pool, start_share
         self.next_start, self.stride = first_start, stride
         self.rate, self.draws, self.mains, self.max_steps = rate, draws, mains, max_steps
@@ -304,7 +305,8 @@ class BranchPlay:
             move = replace(move, card_target=put_in_order(game, move.card_target))
         _, terminated, truncated, _, info = line["env"].step(move)
         line["points"] += points(Transition.from_step(move, terminated, truncated, info),
-                                 self.win_bonus, self.endless_bonus, self.overkill)
+                                 self.win_bonus, self.endless_bonus, self.overkill,
+                                 self.overkill_by_ante)
         if (self.pool is not None and line["role"] == "main"
                 and move.action_type == ActionType.PlayHand):
             target, scored = info["prev_state"].blind_chips, info["game"].last_score
