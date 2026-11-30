@@ -22,6 +22,7 @@ import torch
 from jackdaw.bridge.backend import DECK_FROM_BOT, STAKE_FROM_BOT
 from jackdaw.core.game import IllegalActionError
 from jackdaw.env.action_space import ActionType
+from jackdaw.env.rewards import Transition
 
 from rl import dataset
 from rl.model import Policy, Prepared, choose
@@ -65,7 +66,8 @@ def play(model: Policy, games: list[tuple[str, str, int]], *, parallel: int = 64
     """Play each ``(seed, deck, stake)`` to its end. Per game: whether it was won, the
     final ante (9 for a win), the steps taken, why it was cut short, if it was, the
     ``[times played, final level]`` of each hand type played or levelled, and the keys
-    of the jokers it ended with.
+    of the jokers it ended with, and ``beaten``: ``[ante, log of score over target]`` for
+    each blind beaten before the win.
     ``endless`` plays a won game on into endless mode. Everything above is still as it
     stood at the win; ``endless ante`` is the ante the game ended on and ``endless cut``
     why the endless part was cut short, if it was.
@@ -84,7 +86,8 @@ def play(model: Policy, games: list[tuple[str, str, int]], *, parallel: int = 64
             seed, deck, stake = waiting.pop()
             env = make_env(deck, stake, max_steps=max_steps, end_on_win=not endless)
             _, _, info = env.reset(seed=seed)
-            active.append({"seed": seed, "env": env, "info": info, "steps": 0, "packs": [], "plays": []})
+            active.append({"seed": seed, "env": env, "info": info, "steps": 0, "packs": [], "plays": [],
+                           "beaten": []})
         prep = Prepared(dataset.examples_of([env_view(slot["info"]) for slot in active]))
         actions = choose(model, prep)
         still = []
@@ -101,6 +104,8 @@ def play(model: Policy, games: list[tuple[str, str, int]], *, parallel: int = 64
                 cut = f"refused: {e}"
             if not (terminated or truncated) and no_legal_action(info):
                 truncated, cut = True, "no legal action"
+            if cut is None and "won" not in slot:
+                _note_beaten(slot, Transition.from_step(action, terminated, truncated, info))
             if before:
                 after = _played(info["game"])
                 slot["plays"] += [[slot["steps"], n] for n, c in after.items() if c > before.get(n, 0)]
@@ -136,8 +141,15 @@ def _row(slot: dict, info: dict, won: bool, cut: str | None, record: bool) -> di
         "hands": {name: [int(h.played), int(h.level)]
                   for name, h in game.hand_levels.items() if h.played or h.level != 1},
         "jokers": [j.key for j in game.jokers],
+        "beaten": slot["beaten"],
         **({"packs": slot["packs"], "plays": slot["plays"]} if record else {}),
     }
+
+
+def _note_beaten(slot: dict, t: Transition) -> None:
+    chips, target = t.curr.chips, t.prev.blind_chips
+    if t.blind_beaten and chips > 0 and target > 0:
+        slot["beaten"].append([int(t.blind_ante), round(math.log(chips / target), 4)])
 
 
 def _played(game) -> dict[str, int]:
@@ -176,6 +188,7 @@ def summary(rows: list[dict]) -> dict:
     wins = sum(r["won"] for r in rows)
     rate = wins / n
     endless = [r["endless ante"] for r in rows if r["won"] and "endless ante" in r]
+    beaten = [b for r in rows for b in r.get("beaten", ())]
     return {
         "games": n,
         "wins": wins,
@@ -185,7 +198,21 @@ def summary(rows: list[dict]) -> dict:
         **{f"past ante {k}": sum(r["ante"] > k for r in rows) / n for k in PAST},
         **({"endless ante": sum(endless) / len(endless), "endless max": max(endless)}
            if endless else {}),
+        **({"score over target": score_over_target(beaten)} if beaten else {}),
     }
+
+
+def score_over_target(beaten: list[list]) -> dict:
+    """How far beaten blinds were beaten by: the mean natural log of score over target
+    (0 is only just beaten; 1 is about 2.7 times the target), the median score over
+    target, and the mean log per ante."""
+    logs = sorted(b[1] for b in beaten)
+    antes: dict[int, list[float]] = {}
+    for ante, log in beaten:
+        antes.setdefault(ante, []).append(log)
+    return {"blinds": len(logs), "mean log": sum(logs) / len(logs),
+            "median": math.exp(logs[len(logs) // 2]),
+            "mean log by ante": {str(a): sum(v) / len(v) for a, v in sorted(antes.items())}}
 
 
 def playstyle(rows: list[dict]) -> dict:

@@ -599,7 +599,9 @@ def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, 
     shutil.copyfile(out / "latest.pt", out / f"u{state['updates']:05d}.pt")
     print(f"eval u{state['updates']}: {s['games']} seeds, win {s['win rate']:.2%} "
           f"(+/- {s['win rate +/-']:.2%}), mean ante {s['mean final ante']:.3f}, "
-          f"{s['seconds']:.0f}s", flush=True)
+          f"{s['seconds']:.0f}s"
+          + (f", blinds beaten by {s['score over target']['median']:.1f}x median"
+             if "score over target" in s else ""), flush=True)
     return s
 
 

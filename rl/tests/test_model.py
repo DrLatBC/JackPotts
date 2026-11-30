@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -12,7 +13,7 @@ from jackdaw.engine.data import load
 from jackdaw.env.action_space import ActionType
 
 from rl import dataset
-from rl.evaluate import DECK, STAKE, play, playstyle, summary
+from rl.evaluate import DECK, STAKE, play, playstyle, score_over_target, summary
 from rl.model import Policy, Prepared, Subsets, choose
 from rl.train import heads, load_model, loss_of, measure, report, train
 
@@ -126,6 +127,11 @@ def test_a_policy_plays_games_to_an_end_without_a_refused_action(model, shard):
     assert sum(h["per game"] for h in style["hands"].values()) > 0
     assert all(h["level"] >= 1 for h in style["hands"].values())
     assert all(k.startswith("j_") and 0 < v <= 1 for k, v in style["jokers"].items())
+    for r in rows:
+        antes = [a for a, _ in r["beaten"]]
+        assert antes == sorted(antes) and all(1 <= a <= r["ante"] for a in antes)
+    if any(r["beaten"] for r in rows):
+        assert s["score over target"]["blinds"] == sum(len(r["beaten"]) for r in rows)
 
 
 def test_recorded_games_list_every_hand_played_and_each_pack_pick(model, shard):
@@ -171,6 +177,13 @@ def test_playstyle_averages_over_every_game():
     assert style["hands"]["Pair"] == {"per game": 3.0, "level": 1.5}
     assert style["hands"]["Flush"] == {"per game": 0.5, "level": 1.0}
     assert style["jokers"] == {"j_mad": 1.0, "j_egg": 0.5}
+
+
+def test_score_over_target_averages_the_log_and_splits_it_by_ante():
+    got = score_over_target([[1, 0.0], [1, 2.0], [2, 1.0]])
+    assert got["blinds"] == 3 and got["mean log"] == 1.0
+    assert got["median"] == pytest.approx(math.e)
+    assert got["mean log by ante"] == {"1": 1.0, "2": 1.0}
 
 
 def test_views_become_examples_for_the_model(shard):
