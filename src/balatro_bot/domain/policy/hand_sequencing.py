@@ -106,7 +106,9 @@ def build_round_plan(ctx: RoundContext) -> RoundPlan | None:
     active_scalers = {k: p for k, p in owned_scalers.items() if p.milk_priority > 0}
 
     # No sequencing-relevant jokers at all
-    if not has_final_hand and not has_card_sharp and not has_loyalty and not active_scalers:
+    has_mystic = "j_mystic_summit" in joker_keys
+    if (not has_final_hand and not has_card_sharp and not has_loyalty and not active_scalers
+            and not has_mystic):
         return None
 
     # The Mouth: can't vary hand types, limits sequencing.
@@ -459,14 +461,14 @@ def _execute_milk(ctx: RoundContext) -> Action | None:
     joker_keys = {joker_key(j) for j in ctx.jokers}
     owned_scalers = {k: SCALING_REGISTRY[k] for k in joker_keys if k in SCALING_REGISTRY}
     active = {k: p for k, p in owned_scalers.items() if p.milk_priority > 0}
+    has_banner = "j_banner" in joker_keys
+    has_mystic = "j_mystic_summit" in joker_keys
 
-    if not active:
+    if not active and not has_mystic:
         # No scalers to milk — play a junk hand to burn the hand slot
         return _play_junk(ctx)
 
     # --- Discard milking (doesn't cost a hand play) ---
-    has_banner = "j_banner" in joker_keys
-    has_mystic = "j_mystic_summit" in joker_keys
     has_green = "j_green_joker" in joker_keys
 
     if has_green and ctx.blind_name == "The Hook":

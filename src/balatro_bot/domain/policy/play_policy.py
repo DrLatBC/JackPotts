@@ -263,7 +263,7 @@ def choose_milk_play(ctx: RoundContext) -> Action | None:
     joker_keys = {joker_key(j) for j in ctx.jokers}
     owned_scalers = {k: SCALING_REGISTRY[k] for k in joker_keys if k in SCALING_REGISTRY}
     active = {k: p for k, p in owned_scalers.items() if p.milk_priority > 0}
-    if not active:
+    if not active and "j_mystic_summit" not in joker_keys:
         return None
 
     # --- Milk budget ---

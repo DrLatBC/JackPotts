@@ -35,8 +35,6 @@ class ScalingProfile:
     - skip_pack: skip a booster pack
     - reroll: reroll the shop
     - final_hand: last hand of the round
-    - zero_discards: having 0 discards left
-    - per_discard_left: scales with remaining discards (anti-discard)
     - passive: not directly triggerable by the bot
     """
 
@@ -234,14 +232,6 @@ SCALING_REGISTRY: dict[str, ScalingProfile] = {
         "j_dusk", "final_hand", "retrigger", 2, False, 2,
         "Retrigger all cards on last hand. Save winning hand for last.",
     ),
-    "j_mystic_summit": ScalingProfile(
-        "j_mystic_summit", "zero_discards", "mult", 15, False, 1,
-        "+15 mult when 0 discards left. Burn all discards before winning.",
-    ),
-    "j_banner": ScalingProfile(
-        "j_banner", "per_discard_left", "chips", 30, False, 1,
-        "+30 chips per remaining discard. DON'T burn discards.",
-    ),
 
     # --- Decay jokers (anti-milk, avoid extra actions) ---
     "j_ice_cream": ScalingProfile(
@@ -305,8 +295,8 @@ DECAY_JOKERS = _keys_where(lambda p: p.gain_per < 0)
 
 # Anti-discard jokers: owned → don't burn discards
 ANTI_DISCARD = _keys_where(
-    lambda p: p.trigger == "per_discard_left" or (p.trigger == "discard" and p.gain_per < 0)
-) | {"j_green_joker"}  # Green Joker loses mult on discard
+    lambda p: p.trigger == "discard" and p.gain_per < 0
+) | {"j_green_joker", "j_banner"}  # Green Joker loses mult on discard; Banner pays per discard left
 
 # Anti-milk jokers: their presence should reduce or skip milking
 ANTI_MILK = frozenset({"j_glass", "j_selzer"}) | DECAY_JOKERS
