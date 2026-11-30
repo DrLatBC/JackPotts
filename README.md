@@ -96,6 +96,8 @@ py -3.13 -m venv .venv-rl
 .venv-rl\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu
 ```
 
+It also needs the scoring kernel, which orders the model's plays; [docs/installation.md](docs/installation.md#build-the-scoring-kernel) has the build.
+
 1. **Copy the bot.** `rl.convert` turns the bot's simulator replays into examples, and `rl.train` fits a small transformer to choose what the bot chose: the action type, the item it points at, and the set of hand cards.
 2. **Learn by playing.** `rl.ppo train` lets the copy play Jackdaw and keeps what works. A run scores a game by the bosses it beats plus a bonus for the win, and learns in one of two ways:
    - *Same seed*: each seed is played four times and every game is judged against the other plays of its seed, which cancels most of the seed's luck.

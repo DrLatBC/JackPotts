@@ -164,10 +164,13 @@ class RoundSearch:
         return totals
 
     def order(self, indices: list[int]) -> list[int]:
-        """The order to play the hand cards at ``indices`` in."""
+        """The order to play the hand cards at ``indices`` in: the one that scores most."""
         return sort_play_order(
-            indices, self.hand_cards, self.jokers, self.strategy,
-            idol_rank=self.idol_rank, idol_suit=self.idol_suit, ancient_suit=self.ancient_suit,
+            indices, self.hand_cards, self.jokers, self.hand_levels,
+            money=self.money, discards_left=self.discards_left, hands_left=self.hands_left,
+            joker_limit=self.joker_limit, ancient_suit=self.ancient_suit,
+            blind_name=self.blind_name, ox_most_played=self.ox_most_played,
+            idol_rank=self.idol_rank, idol_suit=self.idol_suit,
         )
 
     def play(self, indices: list[int], hand_name: str) -> list[int]:

@@ -1,6 +1,7 @@
 """The scoring kernel agrees with itself and with its saved answers on generated cases."""
 from __future__ import annotations
 
+import itertools
 import json
 import random
 from pathlib import Path
@@ -8,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from balatro_bot.domain.scoring.kernel import joker_phases, prepare_play
-from balatro_bot.domain.scoring.play_order import sort_play_order
 from balatro_bot.domain.scoring.search import enumerate_hands
 from tests.kernel_cases import (
     SCORING_KEYS, kernel_answer, kernel_scorer, materialise, pair_case, random_case, saved_cases,
@@ -122,17 +122,26 @@ def test_batch_calls_agree_with_single_calls():
             assert (chips, mult) == scorer.score(*play, rng=rng)[:2], seed
 
 
-def test_kernel_play_order_matches_the_play_orderer():
-    """The kernel's play order and PlayOrderer's agree for every joker lineup."""
+def test_the_play_order_scores_at_least_every_other_order():
+    """The kernel's play order scores at least as much as any order of the same cards,
+    and it is the order the search scored the play in."""
     cases = [random_case(seed) for seed in range(150)]
     cases += [targeted_case(key, variant) for key in SCORING_KEYS for variant in range(3)]
     for case in cases:
         hand, jokers = materialise(case, typed=False)
-        if not jokers:
-            continue
         scorer = kernel_scorer(case, jokers)
-        settings = {k: case.search.get(k) for k in ("idol_rank", "idol_suit", "ancient_suit")}
-        for candidate in enumerate_hands(hand, case.levels, jokers=jokers, **case.search)[:20]:
+        for candidate in enumerate_hands(hand, case.levels, jokers=jokers, **case.search)[:5]:
             indices = list(candidate.card_indices)
-            assert scorer.play_order(hand, indices) == sort_play_order(indices, hand, jokers, **settings), (
+            scoring = {id(c) for c in candidate.scoring_cards}
+            # Without jokers the search counts no held cards.
+            held = [c for i, c in enumerate(hand) if i not in indices] if jokers else []
+
+            def total(order):
+                played = [hand[i] for i in order]
+                return scorer.score(candidate.hand_name, [c for c in played if id(c) in scoring],
+                                    played, held)[2]
+
+            chosen = total(scorer.play_order(hand, indices))
+            assert chosen == candidate.total, (case.seed, indices)
+            assert all(total(order) <= chosen for order in itertools.permutations(indices)), (
                 case.seed, indices)

@@ -46,6 +46,28 @@ pub struct Found {
 
 type Subset = (u8, [u8; 5]);
 
+/// Steps `p` to its next order in lexicographic order; false after the last.
+fn next_permutation(p: &mut [usize]) -> bool {
+    let n = p.len();
+    if n < 2 {
+        return false;
+    }
+    let mut i = n - 1;
+    while i > 0 && p[i - 1] >= p[i] {
+        i -= 1;
+    }
+    if i == 0 {
+        return false;
+    }
+    let mut j = n - 1;
+    while p[j] <= p[i - 1] {
+        j -= 1;
+    }
+    p.swap(i - 1, j);
+    p[i..].reverse();
+    true
+}
+
 /// Every choice of 1 to 5 positions out of `n`, smallest first, in the order
 /// Python's `itertools.combinations` gives them.
 fn subsets(n: usize) -> &'static [Subset] {
@@ -103,18 +125,72 @@ impl Lineup {
         }
         let picked = scoring_cards(subset, hand_id, &self.rules, &counts);
 
+        let picked = picked.as_slice();
+        let (_, chips, mult) = self.ordered(hand, positions, hand_id, picked);
+        let mut scoring_hand = [0u8; 8];
+        for (k, &within) in picked.iter().enumerate() {
+            scoring_hand[k] = positions[within as usize];
+        }
+        Some(Found {
+            hand_id,
+            cards: positions.iter().fold(0u32, |m, &p| m | 1 << p),
+            scoring: scoring_hand,
+            scoring_len: picked.len() as u8,
+            chips,
+            mult,
+            total: (chips * mult).floor(),
+        })
+    }
+
+    /// The order to play the cards at `positions` (ascending) in, and what it scores.
+    /// When the order can change the total, every order of the scoring cards among
+    /// their own places is scored and the first best kept, so hand order wins ties;
+    /// cards that do not score stay where they are. `picked` are the scoring cards'
+    /// places within `positions`.
+    fn ordered(&self, hand: &Hand, positions: &[u8], hand_id: u8, picked: &[u8]) -> ([u8; 5], f64, f64) {
+        let n = positions.len();
+        let mut order = [0u8; 5];
+        order[..n].copy_from_slice(positions);
+        let mut slots = [0u8; 5];
+        let m = picked.len();
+        slots[..m].copy_from_slice(picked);
+        slots[..m].sort_unstable();
+        let mut scoring = [0u8; 5];
+        for (k, &slot) in slots[..m].iter().enumerate() {
+            scoring[k] = positions[slot as usize];
+        }
+        let (mut chips, mut mult) = self.score_order(hand, &order[..n], hand_id, picked, positions);
+        if !self.order_matters(hand.cards, &scoring[..m]) {
+            return (order, chips, mult);
+        }
+        let mut best_total = (chips * mult).floor();
+        let mut perm = [0usize, 1, 2, 3, 4];
+        let mut trial = order;
+        while next_permutation(&mut perm[..m]) {
+            for k in 0..m {
+                trial[slots[k] as usize] = scoring[perm[k]];
+            }
+            let (c, x) = self.score_order(hand, &trial[..n], hand_id, picked, positions);
+            let total = (c * x).floor();
+            if total > best_total {
+                (best_total, chips, mult, order) = (total, c, x, trial);
+            }
+        }
+        (order, chips, mult)
+    }
+
+    /// What the cards score played in `order`, a reordering of `positions`. `picked`
+    /// are the scoring cards' places within `positions`.
+    fn score_order(&self, hand: &Hand, order: &[u8], hand_id: u8, picked: &[u8], positions: &[u8]) -> (f64, f64) {
+        let n = order.len();
         // Without jokers the cards score as listed and held cards are not counted.
         // The held cards of an ordinary hand fit a fixed buffer; a larger hand's go on the heap.
-        let mut order = [0u8; 5];
         let mut held_fixed = [Card::default(); MAX_CARDS];
         let mut held_large = Vec::new();
         let mut held_count = 0;
         let large = hand.cards.len() > MAX_CARDS;
         let played_bits = positions.iter().fold(0u32, |m, &p| m | 1 << p);
-        if self.no_jokers {
-            order[..n].copy_from_slice(positions);
-        } else {
-            self.play_order(hand.cards, positions, &mut order);
+        if !self.no_jokers {
             for (i, card) in hand.cards.iter().enumerate() {
                 if played_bits & (1 << i) != 0 {
                     continue;
@@ -133,7 +209,7 @@ impl Lineup {
         let mut cards = [Card::default(); 5];
         let mut gold = [Card::default(); 5];
         let mut plain = [Card::default(); 5];
-        for (k, &p) in order[..n].iter().enumerate() {
+        for (k, &p) in order.iter().enumerate() {
             cards[k] = hand.cards[p as usize];
             if variants {
                 gold[k] = hand.gold[p as usize];
@@ -141,13 +217,11 @@ impl Lineup {
             }
         }
         let mut scoring = [0u8; 8];
-        let mut scoring_hand = [0u8; 8];
         let mut in_scoring = 0u16;
-        for (k, &within) in picked.as_slice().iter().enumerate() {
+        for (k, &within) in picked.iter().enumerate() {
             let position = positions[within as usize];
-            let played_at = order[..n].iter().position(|&p| p == position).unwrap() as u8;
+            let played_at = order.iter().position(|&p| p == position).unwrap() as u8;
             scoring[k] = played_at;
-            scoring_hand[k] = position;
             in_scoring |= 1 << played_at;
         }
         let play = Play {
@@ -160,16 +234,24 @@ impl Lineup {
             gold: &gold[..n],
             plain: &plain[..n],
         };
-        let (chips, mult) = self.score(&play, None);
-        Some(Found {
-            hand_id,
-            cards: played_bits,
-            scoring: scoring_hand,
-            scoring_len: picked.len() as u8,
-            chips,
-            mult,
-            total: (chips * mult).floor(),
-        })
+        self.score(&play, None)
+    }
+
+    /// The order to play the hand cards at `positions` (ascending) in: the order
+    /// the search scores the play in.
+    pub fn play_order(&self, hand: &Hand, positions: &[u8]) -> Vec<u8> {
+        let n = positions.len();
+        if n <= 1 || n > 5 {
+            return positions.to_vec();
+        }
+        let mut subset = [Card::default(); 5];
+        for (k, &p) in positions.iter().enumerate() {
+            subset[k] = hand.cards[p as usize];
+        }
+        let counts = rank_counts(&subset[..n]);
+        let hand_id = classify(&subset[..n], &self.rules, &counts);
+        let picked = scoring_cards(&subset[..n], hand_id, &self.rules, &counts);
+        self.ordered(hand, positions, hand_id, picked.as_slice()).0[..n].to_vec()
     }
 
     /// Every allowed play, in enumeration order.

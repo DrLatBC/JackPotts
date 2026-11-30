@@ -1,7 +1,8 @@
-"""Automatic play order: the cards a policy chose, played in the bot's order."""
+"""Automatic play order: the cards a policy chose, played in their best order."""
 
 from __future__ import annotations
 
+from jackdaw.core.game import Game
 from jackdaw.engine import actions as A
 from jackdaw.env.action_space import ActionType
 from jackdaw.env.game_spec import FactoredAction
@@ -9,7 +10,9 @@ from jackdaw.env.game_spec import FactoredAction
 import random
 from itertools import combinations
 
+from balatro_bot.domain.scoring.play_order import play_plan
 from rl import dataset
+from rl.convert import left_moves
 from rl.ordering import bot_order, bot_state, order_can_change, put_in_order
 from rl.playback import apply_pre, make_env
 
@@ -46,24 +49,30 @@ def test_the_bot_sees_its_usual_state(shard):
     assert "counters" in state  # a field only the fork's view carries
 
 
-def test_the_rule_gives_the_order_the_bot_played_in(shard):
-    """The fixture bot also reordered some plays where order changes no score (Glass
-    past chip-only cards, Photograph's face already the first face); the rule now plays
-    those in hand order."""
-    plays = reordered = same = dropped = 0
+def _score(game, order) -> float:
+    """What the hand cards score played left to right in ``order``, on a copy."""
+    trial = Game(game._g.clone())
+    rearrange, played = play_plan(list(order), len(trial.hand))
+    for at in left_moves(rearrange) if rearrange else []:
+        trial.step(A.SwapHandLeft(at))
+    return float(trial.preview_play(played).total)
+
+
+def test_the_order_scores_at_least_what_the_bot_played(shard):
+    """On the fixture bot's plays the order chosen now scores at least as much as the
+    order the bot played, by the game's own scoring."""
+    plays = better = 0
     for g in range(shard.n_games):
         for i, game in _plays(shard, g):
             if int(shard["flags"][i]) & dataset.BELL:
                 continue  # the recorded bot did not choose the forced card
             did = _what_the_bot_did(shard, i, len(game.hand))
             order = bot_order(game, shard.action(i).card_target)
+            new, old = _score(game, order), _score(game, did)
+            assert new >= old, (g, i, did, order, new, old)
             plays += 1
-            reordered += did != sorted(did)
-            same += order == did
-            dropped += order != did and order == sorted(did)
-    assert plays > 100 and reordered >= 10
-    assert same + dropped == plays
-    assert dropped <= 4
+            better += new > old
+    assert plays > 100
 
 
 def _order_holds(game, cards) -> bool:

@@ -79,7 +79,7 @@ impl Rolls for PyRolls<'_> {
 type JokerTuple = (String, f64, Option<f64>, Option<f64>, Option<f64>, Option<f64>, HashMap<String, f64>);
 type StepTuple = (Option<f64>, Option<f64>, Option<f64>, bool, Option<usize>);
 type SettingsTuple = (f64, f64, f64, f64, f64, u8, Option<u8>, u8, u8, u8);
-type FlagsTuple = (bool, bool, bool, bool, bool, bool, bool, bool);
+type FlagsTuple = (bool, bool, bool, bool, bool, bool);
 /// One play as `Lineup.score` takes it: (hand id, cards, played count, scoring
 /// positions, scoring bits, held, gold, plain).
 type PlayTuple = (u8, PyBackedBytes, usize, PyBackedBytes, u16, PyBackedBytes, PyBackedBytes, PyBackedBytes);
@@ -163,7 +163,7 @@ impl Lineup {
             return Err(PyValueError::new_err("lineup does not fit its jokers or hand levels"));
         }
         let (money, discards_left, hands_left, joker_limit, deck_count, blind, ox_locked, ancient_suit, idol_rank, idol_suit) = settings;
-        let (pareidolia, smeared, oops, four_fingers, shortcut, splash, chad_active, dna_active) = flags;
+        let (pareidolia, smeared, oops, four_fingers, shortcut, splash) = flags;
         let mut around = Surroundings {
             money,
             discards_left,
@@ -207,8 +207,6 @@ impl Lineup {
             baseball,
             around,
             rules: Rules { four_fingers, shortcut, smeared, splash },
-            chad_active,
-            dna_active,
         };
         Ok(Lineup { inner: core::lineup::Lineup::new(spec) })
     }
@@ -352,15 +350,16 @@ impl Lineup {
         Ok(totals)
     }
 
-    /// The order to play the hand cards at `positions` (ascending) in.
-    fn play_order<'py>(&self, py: Python<'py>, hand: &[u8], positions: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
-        let hand = cards(hand)?;
-        if positions.len() > MAX_CARDS || positions.iter().any(|&p| p as usize >= hand.len()) {
-            return Err(PyValueError::new_err("positions do not fit the hand"));
+    /// The order to play the hand cards at `positions` (ascending) in: the one that
+    /// scores most, hand order on ties.
+    fn play_order<'py>(&self, py: Python<'py>, hand: &[u8], gold: &[u8], plain: &[u8], positions: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+        let (hand, gold, plain) = (cards(hand)?, cards(gold)?, cards(plain)?);
+        self.check_variants(&hand, &gold, &plain)?;
+        if positions.len() > 5 || positions.iter().any(|&p| p as usize >= hand.len()) || !positions.windows(2).all(|w| w[0] < w[1]) {
+            return Err(PyValueError::new_err("positions must be up to 5 ascending hand positions"));
         }
-        let mut out = [0u8; MAX_CARDS];
-        self.inner.play_order(&hand, positions, &mut out);
-        Ok(PyBytes::new(py, &out[..positions.len()]))
+        let order = self.inner.play_order(&Hand { cards: &hand, gold: &gold, plain: &plain }, positions);
+        Ok(PyBytes::new(py, &order))
     }
 }
 

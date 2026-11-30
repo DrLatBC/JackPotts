@@ -324,7 +324,6 @@ class KernelScorer:
             (
                 "j_pareidolia" in active_keys, "j_smeared" in active_keys, "j_oops" in active_keys,
                 "j_four_fingers" in active_keys, "j_shortcut" in active_keys, "j_splash" in active_keys,
-                "j_hanging_chad" in active_keys, "j_dna" in active_keys,
             ),
         )
 
@@ -421,5 +420,8 @@ class KernelScorer:
         return [0 if total is None else int(total) for total in self._kernel.best_totals(packed)]
 
     def play_order(self, hand_cards: list, indices: list[int]) -> list[int]:
-        """The order to play the cards at *indices* in."""
-        return list(self._kernel.play_order(_records(hand_cards), bytes(sorted(indices))))
+        """The order to play the cards at *indices* in: the one that scores most, hand
+        order on ties. The search scores every play in this order."""
+        gold = _records(hand_cards, gold_record) if self._variants else b""
+        plain = _records(hand_cards, plain_record) if self._variants else b""
+        return list(self._kernel.play_order(_records(hand_cards), gold, plain, bytes(sorted(indices))))

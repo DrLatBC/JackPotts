@@ -29,6 +29,19 @@ _TIGHT_RATIO = 0.9         # >= this → tight, every hand matters
 __all__ = ["RoundContext"]
 
 
+def scoring_hand_levels(snapshot: Snapshot) -> dict:
+    """The hand levels plays score at this round: The Flint halves them and The Arm
+    lowers them, unless the boss is disabled."""
+    hand_levels = snapshot.hand_levels
+    blind = snapshot.current_blind
+    if not blind.boss_disabled:
+        if blind.name == "The Flint":
+            hand_levels = flint_halve_hand_levels(hand_levels)
+        if blind.name == "The Arm":
+            hand_levels = arm_reduce_hand_levels(hand_levels)
+    return hand_levels
+
+
 def _hand_affinity(strategy: Strategy | None) -> dict[str, float] | None:
     return dict(strategy.preferred_hands) if strategy and strategy.preferred_hands else None
 
@@ -180,7 +193,7 @@ class RoundContext:
         All domain logic lives here. No raw dict access.
         """
         hand_cards = snapshot.hand_cards
-        hand_levels = snapshot.hand_levels
+        hand_levels = scoring_hand_levels(snapshot)
         jokers = snapshot.jokers
         money = snapshot.money
         deck_cards = snapshot.deck_cards
@@ -188,13 +201,6 @@ class RoundContext:
         blind_score = snapshot.current_blind.score
 
         boss_disabled = snapshot.current_blind.boss_disabled
-
-        # Boss blind mutations — skip when Luchador has disabled the boss
-        if not boss_disabled:
-            if blind_name == "The Flint":
-                hand_levels = flint_halve_hand_levels(hand_levels)
-            if blind_name == "The Arm":
-                hand_levels = arm_reduce_hand_levels(hand_levels)
 
         min_cards = 5 if blind_name == "The Psychic" and not boss_disabled else 1
 

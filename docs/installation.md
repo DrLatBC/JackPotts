@@ -55,6 +55,15 @@ Set-Location kernel\py
 Set-Location ..\..
 ```
 
+The learning code in `.venv-rl` orders plays through the kernel too. Build a wheel for it and install it there:
+
+```powershell
+Set-Location kernel\py
+..\..\.venv\Scripts\maturin.exe build --release -i ..\..\.venv-rl\Scripts\python.exe -o ..\..\dist
+Set-Location ..\..
+.venv-rl\Scripts\python.exe -m pip install --force-reinstall --no-deps (Get-ChildItem dist\jackpotts_kernel-*.whl | Select-Object -Last 1).FullName
+```
+
 Rebuild after any change under `kernel/`, and only between batches: a running bot holds the built module open. `tests/test_kernel_cases.py` checks the kernel against its saved answers (`tests/kernel_expected.json`) on generated hands and lineups; the live game is the real check, through the scoring logs.
 
 ## Verify install

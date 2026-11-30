@@ -2,198 +2,103 @@
 
 from __future__ import annotations
 
+import itertools
 from dataclasses import replace as dc_replace
+
+import pytest
 
 from balatro_bot.domain.models.card import CardModifier
 from balatro_bot.domain.policy.play_padding import pad_with_junk
-import pytest
-
+from balatro_bot.domain.scoring.kernel import KernelScorer
 from balatro_bot.domain.scoring.play_order import play_plan, sort_play_order
+from balatro_bot.domain.scoring.search import best_hand
 from tests.conftest import card, joker
 
 
-def test_hanging_chad_even_steven_prefers_even_card_first():
-    """Even card should go first to get 3x Even Steven +4 mult triggers."""
-    hand = [
-        card("9", "S"),  # 0: odd — no Even Steven bonus
-        card("J", "C"),  # 1: odd
-        card("9", "D"),  # 2: odd
-        card("8", "C"),  # 3: even — Even Steven +4 mult
-        card("4", "C"),  # 4: even — Even Steven +4 mult
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_even_steven")]
-    result = sort_play_order([0, 1, 2, 3, 4], hand, jokers)
-    # First card must be even (index 3 or 4), not odd
-    assert result[0] in (3, 4), f"Expected even card first, got index {result[0]}"
+def two_pair_at(level: int) -> dict:
+    """Two Pair's chips and mult at ``level``: 20 / 2, then +20 / +1 a level."""
+    return {"Two Pair": {"chips": 20 + 20 * (level - 1), "mult": 2 + (level - 1), "level": level}}
 
 
-def test_hanging_chad_odd_todd_prefers_odd_card_first():
-    """Odd card should go first to get 3x Odd Todd +31 chips triggers."""
-    hand = [
-        card("T", "H"),  # 0: even
-        card("8", "D"),  # 1: even
-        card("7", "S"),  # 2: odd — Odd Todd +31 chips
-        card("6", "C"),  # 3: even
-        card("4", "H"),  # 4: even
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_odd_todd")]
-    result = sort_play_order([0, 1, 2, 3, 4], hand, jokers)
-    assert result[0] == 2, f"Expected odd card (7♠) first, got index {result[0]}"
+def order_totals(hand, jokers, levels=None):
+    """The best play out of ``hand`` (all of it), what ``sort_play_order`` scores it at,
+    and the most any order of the same cards scores."""
+    scorer = KernelScorer(levels, jokers)
+    found = best_hand(hand, levels, jokers=jokers, min_select=len(hand))
+    scoring = {id(c) for c in found.scoring_cards}
+    indices = list(found.card_indices)
+
+    def total(order):
+        played = [hand[i] for i in order]
+        return scorer.score(found.hand_name, [c for c in played if id(c) in scoring], played, [])[2]
+
+    order = sort_play_order(indices, hand, jokers, levels)
+    return order, total(order), max(total(o) for o in itertools.permutations(indices))
 
 
-def test_hanging_chad_fibonacci_prefers_fib_card_first():
-    """Fibonacci card should go first for 3x +8 mult triggers."""
-    hand = [
-        card("T", "H"),  # 0: not fibonacci
-        card("9", "D"),  # 1: not fibonacci
-        card("A", "S"),  # 2: fibonacci — +8 mult
-        card("6", "C"),  # 3: not fibonacci
-        card("4", "H"),  # 4: not fibonacci
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_fibonacci")]
-    result = sort_play_order([0, 1, 2, 3, 4], hand, jokers)
-    assert result[0] == 2, f"Expected Ace (fibonacci) first, got index {result[0]}"
+def glass(rank, suit):
+    return card(rank, suit, enhancement="GLASS")
 
 
-def test_hanging_chad_smiley_face_prefers_face_first():
-    """Face card should go first for 3x Smiley Face +5 mult triggers."""
-    hand = [
-        card("9", "H"),  # 0: not face
-        card("8", "D"),  # 1: not face
-        card("7", "S"),  # 2: not face
-        card("Q", "C"),  # 3: face — Smiley +5 mult
-        card("4", "H"),  # 4: not face
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_smiley")]
-    result = sort_play_order([0, 1, 2, 3, 4], hand, jokers)
-    assert result[0] == 3, f"Expected Queen (face) first, got index {result[0]}"
+def edition(c, name, **values):
+    return dc_replace(c, modifier=CardModifier(edition=name, **values))
 
 
-def test_hanging_chad_no_per_card_jokers_still_works():
-    """Without per-card jokers, ordering should still be deterministic."""
-    hand = [
-        card("A", "S"),  # 0
-        card("K", "H"),  # 1
-        card("Q", "D"),  # 2
-    ]
-    jokers = [joker("j_hanging_chad")]
-    result = sort_play_order([0, 1, 2], hand, jokers)
-    # All have xm=1.0, so score = 1.0 + 2*add; Ace has highest chip value
-    assert result[0] == 0, f"Expected Ace first (highest chips), got index {result[0]}"
+@pytest.mark.parametrize(("hand", "jokers", "levels"), [
+    # A multiplier first wins once Two Pair's own mult is high, though flat bonuses win at level 1.
+    pytest.param([card("T", "S"), card("T", "H"), card("K", "S"), card("K", "H")],
+                 ["j_hanging_chad", "j_photograph", "j_walkie_talkie"], two_pair_at(10), id="chad-photograph-walkie"),
+    pytest.param([card("A", "S"), card("A", "H"), glass("9", "S"), card("9", "H")],
+                 ["j_hanging_chad", "j_scholar"], two_pair_at(10), id="chad-glass-over-scholar"),
+    pytest.param([card("8", "S"), card("8", "H"), glass("Q", "S"), card("Q", "H")],
+                 ["j_hanging_chad", "j_fibonacci"], two_pair_at(10), id="chad-glass-over-fibonacci"),
+    pytest.param([card("T", "S"), card("T", "H"), card("K", "S"), card("K", "H")],
+                 ["j_hanging_chad", "j_photograph", "j_walkie_talkie"], two_pair_at(1), id="chad-flat-bonus-level-1"),
+    # Hanging Chad retriggers the first card that scores, so a kicker never takes its place.
+    pytest.param([card("7", "S"), card("7", "H"), card("K", "S"), card("K", "H"), card("A", "D")],
+                 ["j_hanging_chad", "j_photograph", "j_scholar"], None, id="chad-kicker"),
+    pytest.param([card("3", "H"), card("3", "D"), card("8", "S"), card("8", "C")],
+                 ["j_hanging_chad", "j_even_steven", "j_wrathful_joker"], None, id="chad-even-spade"),
+    # Cards that add mult score before cards that multiply it.
+    pytest.param([glass("A", "S"), card("A", "H"), card("9", "S", enhancement="MULT"), card("9", "H")],
+                 [], None, id="glass-after-mult-card"),
+    pytest.param([edition(card("A", "S"), "POLYCHROME", edition_x_mult=1.5), edition(card("A", "H"), "HOLO")],
+                 [], None, id="polychrome-after-holographic"),
+    pytest.param([card("K", "H"), card("K", "S")], ["j_bloodstone", "j_wrathful_joker"], None,
+                 id="bloodstone-heart-after-spade-mult"),
+    pytest.param([card("K", "H"), card("K", "S", enhancement="MULT")], ["j_photograph"], None,
+                 id="photograph-face-after-mult-card"),
+    pytest.param([glass("A", "S"), card("A", "H"), card("9", "S", enhancement="MULT"), card("9", "H")],
+                 ["j_dna"], None, id="dna-plays-glass-after-mult"),
+])
+def test_the_play_order_scores_the_most_any_order_does(hand, jokers, levels):
+    _, chosen, best = order_totals(hand, [joker(k) for k in jokers], levels)
+    assert chosen == best
 
 
-def test_hanging_chad_glass_xmult_beats_additive():
-    """Glass card (x2 mult) with xm^3=8.0 should beat additive bonuses."""
-    hand = [
-        card("8", "H"),  # 0: even — Even Steven +4 mult, no xmult
-        card("T", "D", enhancement="GLASS"),  # 1: even + Glass x2
-        card("6", "S"),  # 2: even
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_even_steven")]
-    result = sort_play_order([0, 1, 2], hand, jokers)
-    # Glass x2: xm^3 = 8.0, plus 2*add. Should beat plain even card's 1.0 + 2*add
-    assert result[0] == 1, f"Expected Glass card first, got index {result[0]}"
+def test_a_multiplier_moves_first_under_hanging_chad_at_high_levels():
+    hand = [card("T", "S"), card("T", "H"), card("K", "S"), card("K", "H")]
+    jokers = [joker(k) for k in ("j_hanging_chad", "j_photograph", "j_walkie_talkie")]
+    order, _, _ = order_totals(hand, jokers, two_pair_at(10))
+    assert hand[order[0]].value.rank == "K"
+    assert order != sorted(order)
 
 
-def test_hanging_chad_debuffed_card_never_first():
-    """Debuffed card should never be placed first."""
-    debuffed = dc_replace(card("A", "S"), state=dc_replace(card("A", "S").state, debuff=True))
-    hand = [
-        debuffed,         # 0: debuffed
-        card("2", "H"),   # 1: low but not debuffed
-        card("3", "D"),   # 2: low but not debuffed
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_even_steven")]
-    result = sort_play_order([0, 1, 2], hand, jokers)
-    assert result[0] != 0, f"Debuffed card should not be first, got index {result[0]}"
+def test_a_kicker_keeps_its_place():
+    hand = [card("7", "S"), card("7", "H"), card("K", "S"), card("K", "H"), card("A", "D")]
+    order, _, _ = order_totals(hand, [joker(k) for k in ("j_hanging_chad", "j_photograph", "j_scholar")])
+    assert order[-1] == 4
 
 
-def test_hanging_chad_arrowhead_prefers_spade_first():
-    """Arrowhead (+50 chips per spade) should heavily favor spade in first slot."""
-    hand = [
-        card("T", "H"),  # 0: heart
-        card("T", "D"),  # 1: diamond
-        card("T", "S"),  # 2: spade — Arrowhead +50 chips
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_arrowhead")]
-    result = sort_play_order([0, 1, 2], hand, jokers)
-    assert result[0] == 2, f"Expected spade card first (Arrowhead), got index {result[0]}"
-
-
-def test_hanging_chad_multiple_joker_bonuses_stack():
-    """Card matching multiple per-card jokers should be preferred."""
-    hand = [
-        card("8", "S"),  # 0: even (Even Steven +4) + spade (Wrathful +3)
-        card("9", "H"),  # 1: odd, heart — no bonuses from these jokers
-        card("7", "D"),  # 2: odd, diamond — no bonuses
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_even_steven"), joker("j_wrathful_joker")]
-    result = sort_play_order([0, 1, 2], hand, jokers)
-    assert result[0] == 0, f"Expected 8♠ first (even+spade bonuses), got index {result[0]}"
+def test_hand_order_stays_when_nothing_depends_on_it():
+    """Chips only add, so cards stay in hand order when no card multiplies mult."""
+    hand = [card("A", "S"), card("A", "H"), card("9", "S", enhancement="MULT"), card("9", "H")]
+    assert sort_play_order([0, 1, 2, 3], hand, [joker("j_even_steven")]) == [0, 1, 2, 3]
 
 
 def test_glass_stays_in_hand_order_when_nothing_adds_mult():
-    """Chips are summed, so a Glass card left of chip-only cards scores the same."""
-    hand = [
-        card("A", "S", enhancement="GLASS"),
-        card("K", "H"),
-        card("Q", "D"),
-    ]
-    assert sort_play_order([0, 1, 2], hand, []) == [0, 1, 2]
-
-
-def test_glass_goes_right_of_a_mult_card():
-    hand = [
-        card("A", "S", enhancement="GLASS"),
-        card("K", "H"),
-        card("Q", "D", enhancement="MULT"),
-    ]
-    assert sort_play_order([0, 1, 2], hand, []) == [1, 2, 0]
-
-
-def test_polychrome_goes_right_of_a_holographic_card():
-    poly = dc_replace(card("A", "S"), modifier=CardModifier(edition="POLYCHROME", edition_x_mult=1.5))
-    holo = dc_replace(card("K", "H"), modifier=CardModifier(edition="HOLO"))
-    assert sort_play_order([0, 1], [poly, holo], []) == [1, 0]
-
-
-def test_bloodstone_hearts_stay_put_when_nothing_adds_mult():
-    """Bloodstone's per-heart xmult only matters ahead of a +mult card."""
-    hand = [card("K", "H"), card("T", "D"), card("7", "S")]
-    jokers = [joker("j_bloodstone"), joker("j_splash")]
-    assert sort_play_order([0, 1, 2], hand, jokers) == [0, 1, 2]
-
-
-def test_bloodstone_heart_goes_right_of_a_per_card_mult():
-    """Wrathful Joker adds mult per spade, so the heart's xmult waits for it."""
-    hand = [card("K", "H"), card("7", "S")]
-    jokers = [joker("j_bloodstone"), joker("j_wrathful_joker")]
-    assert sort_play_order([0, 1], hand, jokers) == [1, 0]
-
-
-def test_photograph_face_already_first_face_stays_put():
-    """Photograph needs its face to be the first face played, not the first card."""
-    hand = [card("7", "S"), card("K", "H"), card("5", "D")]
-    assert sort_play_order([0, 1, 2], hand, [joker("j_photograph")]) == [0, 1, 2]
-
-
-def test_photograph_face_goes_right_of_a_mult_card():
-    hand = [card("K", "H"), card("7", "S", enhancement="MULT")]
-    assert sort_play_order([0, 1], hand, [joker("j_photograph")]) == [1, 0]
-
-
-def test_rearrange_needed_when_order_differs():
-    """Verify that sort_play_order can produce non-ascending indices,
-    which signals the bot to call rearrange before playing."""
-    hand = [
-        card("3", "H"),  # 0: low value
-        card("2", "D"),  # 1: low value
-        card("8", "S"),  # 2: Even Steven + Wrathful — highest per-trigger
-    ]
-    jokers = [joker("j_hanging_chad"), joker("j_even_steven"), joker("j_wrathful_joker")]
-    result = sort_play_order([0, 1, 2], hand, jokers)
-    assert result[0] == 2, "8♠ should be first"
-    assert result != sorted(result), "Order should differ from ascending — triggers rearrange"
+    hand = [glass("A", "S"), card("A", "H"), card("K", "D"), card("K", "C")]
+    assert sort_play_order([0, 1, 2, 3], hand, []) == [0, 1, 2, 3]
 
 
 @pytest.mark.parametrize(("order", "hand_size", "rearrange", "played"), [

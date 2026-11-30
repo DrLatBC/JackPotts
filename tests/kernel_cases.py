@@ -323,7 +323,7 @@ def score_results(case: Case, typed: bool, plays: int = 3) -> list[tuple]:
     out = []
     for candidate in rng.sample(every, min(plays, len(every))):
         indices = list(candidate.card_indices)
-        order = sort_play_order(indices, hand, jokers) if jokers else indices
+        order = sort_play_order(indices, hand, jokers, case.levels, **settings)
         played = [hand[i] for i in order]
         held = [c for i, c in enumerate(hand) if i not in candidate.card_indices]
         args = (candidate.hand_name, candidate.scoring_cards, case.levels)
@@ -398,12 +398,13 @@ def kernel_answer(name: str, case: Case, typed: bool, plays: int = 3) -> dict:
     hand, jokers = materialise(case, typed)
     every, best = search_result(case, typed)
     scorer = kernel_scorer(case, jokers)
+    settings = {k: v for k, v in case.search.items() if k in _SCORE_SETTINGS}
     rng = random.Random(case.seed)
     scores = []
     full = enumerate_hands(hand, case.levels, jokers=jokers or None, **case.search)
     for candidate in rng.sample(full, min(plays, len(full))):
         indices = list(candidate.card_indices)
-        order = sort_play_order(indices, hand, jokers) if jokers else indices
+        order = sort_play_order(indices, hand, jokers, case.levels, **settings)
         played = [hand[i] for i in order]
         held = [c for i, c in enumerate(hand) if i not in candidate.card_indices]
         name_, scoring = candidate.hand_name, candidate.scoring_cards

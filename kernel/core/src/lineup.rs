@@ -1,7 +1,6 @@
 //! One joker lineup in one round situation, and how a play scores under it.
 //!
-//! Mirrors `balatro_bot.domain.scoring.estimate.HandScorer` and
-//! `balatro_bot.domain.scoring.play_order.PlayOrderer`.
+//! Mirrors `balatro_bot.domain.scoring.estimate.HandScorer`.
 
 use crate::card::{Card, ENHANCED, FACE, GOLD, GOLD_SEAL, RED_SEAL, STEEL};
 use crate::hands::Rules;
@@ -42,9 +41,6 @@ pub struct LineupSpec {
     pub baseball: Vec<f64>,
     pub around: Surroundings,
     pub rules: Rules,
-    /// Active (not copied) Hanging Chad and DNA, which change the play order.
-    pub chad_active: bool,
-    pub dna_active: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -66,8 +62,6 @@ pub struct Lineup {
     before: Vec<Before>,
     card_effects: Vec<CardEffect>,
     photograph: bool,
-    chad_active: bool,
-    dna_active: bool,
     // How many of each are in effect, copies included.
     hack: u32,
     sock: u32,
@@ -112,7 +106,7 @@ pub struct Breakdown {
 
 impl Lineup {
     pub fn new(spec: LineupSpec) -> Lineup {
-        let LineupSpec { jokers, steps, resolved, before, baseball, around, rules, chad_active, dna_active } = spec;
+        let LineupSpec { jokers, steps, resolved, before, baseball, around, rules } = spec;
         let count = |key: &str| resolved.iter().filter(|&&i| jokers[i].key == key).count() as u32;
         let last = |key: &str, default: f64| {
             resolved.iter().filter(|&&i| jokers[i].key == key).last().map_or(0.0, |&i| jokers[i].ability.extra.unwrap_or(default))
@@ -143,8 +137,6 @@ impl Lineup {
                 })
                 .collect(),
             card_effects,
-            chad_active,
-            dna_active,
             around,
             rules,
             jokers,
@@ -176,7 +168,12 @@ impl Lineup {
         let (mut chips, mut mult) = (level.chips, level.mult);
 
         if self.no_jokers {
-            for &p in play.scoring {
+            // Played cards score left to right.
+            let mut in_order = [0u8; MAX_CARDS];
+            let n = play.scoring.len();
+            in_order[..n].copy_from_slice(play.scoring);
+            in_order[..n].sort_unstable();
+            for &p in &in_order[..n] {
                 let card = &play.cards[p as usize];
                 chips += card.chips;
                 mult += card.mult;
@@ -427,89 +424,20 @@ impl Lineup {
         !card.debuffed() && card.mult + card.edition_mult + self.contribution(card, false).1 > 0.0
     }
 
-    /// The order to play the cards at `positions` (ascending) in: hand order, unless
-    /// a multiplying card would score before one that adds mult, then adding cards go
-    /// left of multiplying ones; after any card a joker wants first.
-    pub fn play_order(&self, hand: &[Card], positions: &[u8], out: &mut [u8]) {
-        let n = positions.len();
-        out[..n].copy_from_slice(positions);
-        if n <= 1 {
-            return;
+    /// Whether the order the cards at `scoring` (hand positions) score in can change
+    /// what the play scores. Chips only add, so it can only through Hanging Chad (which
+    /// card it retriggers) or a card that adds mult scoring before or after one that
+    /// multiplies, Photograph's face included.
+    pub fn order_matters(&self, hand: &[Card], scoring: &[u8]) -> bool {
+        if scoring.len() < 2 {
+            return false;
         }
-        let face = |card: &Card| self.around.pareidolia || card.is(FACE);
-        let first_of = |score: &dyn Fn(&Card) -> f64, among: &dyn Fn(&Card) -> bool| -> Option<u8> {
-            let mut best: Option<(u8, f64)> = None;
-            for &p in positions {
-                let card = &hand[p as usize];
-                if !among(card) {
-                    continue;
-                }
-                let value = score(card);
-                if best.map_or(true, |(_, top)| value > top) {
-                    best = Some((p, value));
-                }
-            }
-            best.map(|(p, _)| p)
-        };
-        let everyone = |_: &Card| true;
-        let photo_face = |card: &Card| !card.debuffed() && face(card);
-        let mut first = None;
-        let mut photographed = None;
-        if self.chad_active {
-            // The first card triggers three times: xmult cubed, twice the additions extra.
-            first = first_of(
-                &|card| {
-                    if card.debuffed() {
-                        return 0.0;
-                    }
-                    let (chips, mult, _) = self.contribution(card, false);
-                    let adds = card.chips + card.mult + chips + mult;
-                    self.card_xmult(card, face(card)).powf(3.0) + 2.0 * adds
-                },
-                &everyone,
-            );
-        } else {
-            if self.photograph {
-                photographed = first_of(&|card| self.card_xmult(card, true), &photo_face);
-            }
-            if photographed.is_none() && self.dna_active {
-                first = first_of(&|card| if card.debuffed() { -1.0 } else { card.chips / 100.0 }, &everyone);
-            }
+        if self.chad > 0 {
+            return true;
         }
-        let mut k = 0;
-        if let Some(p) = first {
-            out[0] = p;
-            k = 1;
-        }
-        let multiplies = |p: u8| self.card_xmult(&hand[p as usize], Some(p) == photographed) > 1.0;
-        let mut multiplied = false;
-        let mut clash = false;
-        for &p in positions {
-            if Some(p) == first {
-                continue;
-            }
-            if multiplied && self.adds_mult(&hand[p as usize]) {
-                clash = true;
-                break;
-            }
-            if multiplies(p) {
-                multiplied = true;
-            }
-        }
-        for right in [false, true] {
-            for &p in positions {
-                if Some(p) == first || (clash && multiplies(p) != right) || (!clash && right) {
-                    continue;
-                }
-                out[k] = p;
-                k += 1;
-            }
-        }
-        // Photograph's face scores before every other face.
-        if let Some(best) = photographed {
-            let at = out[..n].iter().position(|&p| photo_face(&hand[p as usize])).unwrap();
-            let from = out[..n].iter().position(|&p| p == best).unwrap();
-            out[at..=from].rotate_right(1);
-        }
+        let cards = || scoring.iter().map(|&p| &hand[p as usize]);
+        let face = |card: &Card| !card.debuffed() && (self.around.pareidolia || card.is(FACE));
+        cards().any(|card| self.adds_mult(card))
+            && (cards().any(|card| self.card_xmult(card, false) > 1.0) || self.photograph && cards().any(face))
     }
 }
