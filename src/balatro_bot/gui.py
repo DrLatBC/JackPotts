@@ -55,7 +55,7 @@ DEFAULTS = {"instances": 6, "games": 2000, "deck": "BLUE", "stake": "WHITE",
             "explore_instances": 2, "explore_rate": 0.15, "sim": False,
             "train_run": "", "train_copy": "b187", "train_hours": 1.0, "train_beta": 0.1,
             "train_method": "BRANCHES", "train_bonus": 0.0, "train_endless": 1.0, "train_deck": "BLUE", "train_stake": "WHITE",
-            "train_decisions": learning.DECISIONS, "train_change": learning.CHANGE,
+            "train_decisions": learning.DECISIONS, "train_games": learning.GAMES, "train_change": learning.CHANGE,
             "train_overkill": 0.01, "train_overkill_by_ante": False, "train_starts": 0.25, "train_pool": 200,
             "train_workers": 4,
             "stream_source": "", "stream_checkpoint": "latest", "stream_deck": "BLUE",
@@ -1016,6 +1016,7 @@ class TrainTab(tk.Frame):
             "train_deck": tk.StringVar(value=s["train_deck"]),
             "train_stake": tk.StringVar(value=s["train_stake"]),
             "train_decisions": tk.IntVar(value=s["train_decisions"]),
+            "train_games": tk.IntVar(value=s["train_games"]),
             "train_change": tk.DoubleVar(value=s["train_change"]),
             "train_endless": tk.DoubleVar(value=s["train_endless"]),
             "train_overkill": tk.DoubleVar(value=s["train_overkill"]),
@@ -1043,6 +1044,8 @@ class TrainTab(tk.Frame):
                                     textvariable=self.vars["train_endless"])
         self.decisions_input = ttk.Spinbox(controls, from_=500, to=500000, increment=500, width=7,
                                            textvariable=self.vars["train_decisions"])
+        self.games_input = ttk.Spinbox(controls, from_=256, to=16384, increment=256, width=6,
+                                       textvariable=self.vars["train_games"])
         change_input = ttk.Spinbox(controls, from_=0.001, to=0.1, increment=0.001, width=6,
                                    textvariable=self.vars["train_change"])
         overkill_input = ttk.Spinbox(controls, from_=0, to=1, increment=0.005, width=6,
@@ -1062,10 +1065,10 @@ class TrainTab(tk.Frame):
                                    textvariable=self.vars["train_deck"])),
              ("STAKE", ttk.Combobox(controls, values=STAKES, state="readonly", width=8,
                                     textvariable=self.vars["train_stake"]))],
-            [("METHOD", method_input), ("DECISIONS", self.decisions_input), ("CHANGE", change_input),
-             ("BETA", self.beta_input), ("WIN BONUS", bonus_input), ("ENDLESS", endless_input)],
-            [("OVERKILL", overkill_input), ("BY ANTE", by_ante_input), ("STARTS", starts_input), ("POOL", pool_input),
-             ("WORKERS", workers_input)],
+            [("METHOD", method_input), ("DECISIONS", self.decisions_input), ("GAMES", self.games_input),
+             ("CHANGE", change_input), ("BETA", self.beta_input), ("WIN BONUS", bonus_input)],
+            [("ENDLESS", endless_input), ("OVERKILL", overkill_input), ("BY ANTE", by_ante_input),
+             ("STARTS", starts_input), ("POOL", pool_input), ("WORKERS", workers_input)],
         ]
         self.inputs = []
         for r, fields in enumerate(rows):
@@ -1087,6 +1090,8 @@ class TrainTab(tk.Frame):
         tip(pool_input, "Branches: how many of the best starting points are kept")
         tip(self.decisions_input, "Branches only: decided branches per learning step; more gives "
                                   "fewer, steadier steps")
+        tip(self.games_input, "Same seed only: games per learning step, 4 plays of each seed; more "
+                              "gives fewer, steadier steps")
         tip(change_input, "How far one learning step may move the model; bigger moves it "
                           "further per update, and noisier")
         tip(self.beta_input, "How hard the run is pulled toward its start")
@@ -1174,7 +1179,7 @@ class TrainTab(tk.Frame):
             self.vars["train_source"].set(source)
             self.vars["train_save"].set(save)
             for key in ("train_hours", "train_beta", "train_method", "train_bonus", "train_deck", "train_stake",
-                        "train_decisions", "train_change", "train_endless", "train_overkill",
+                        "train_decisions", "train_games", "train_change", "train_endless", "train_overkill",
                         "train_overkill_by_ante", "train_starts", "train_pool", "train_workers"):
                 self.vars[key].set(s[key])
         self.refresh()
@@ -1203,6 +1208,7 @@ class TrainTab(tk.Frame):
                 "train_deck": self.vars["train_deck"].get(),
                 "train_stake": self.vars["train_stake"].get(),
                 "train_decisions": int(self.vars["train_decisions"].get()),
+                "train_games": int(self.vars["train_games"].get()),
                 "train_change": float(self.vars["train_change"].get()),
                 "train_endless": float(self.vars["train_endless"].get()),
                 "train_overkill": float(self.vars["train_overkill"].get()),
@@ -1212,7 +1218,7 @@ class TrainTab(tk.Frame):
                 "train_workers": int(self.vars["train_workers"].get()),
             }
         except (tk.TclError, ValueError):
-            raise ValueError("Hours, beta, change, bonuses and decisions must be numbers.")
+            raise ValueError("Hours, beta, change, bonuses, decisions and games must be numbers.")
         name = settings["train_run"]
         if not learning.valid_run_name(name):
             raise ValueError("Name the run with letters, digits, - _ and . only.")
@@ -1232,6 +1238,8 @@ class TrainTab(tk.Frame):
             raise ValueError("Bonuses can't be negative.")
         if settings["train_decisions"] < 1:
             raise ValueError("Decisions must be at least 1.")
+        if settings["train_games"] < 4 or settings["train_games"] % 4:
+            raise ValueError("Games must be a multiple of 4, the plays of each seed.")
         if settings["train_overkill"] < 0:
             raise ValueError("Overkill can't be negative.")
         if not 0 <= settings["train_starts"] <= 1:
@@ -1352,6 +1360,7 @@ class TrainTab(tk.Frame):
                      ("train_beta", row.get("beta") or 0)]
             fields = {"method": "train_method", "win bonus": "train_bonus", "endless bonus": "train_endless",
                       "deck": "train_deck", "stake": "train_stake", "decisions": "train_decisions",
+                      "games per step": "train_games",
                       "change": "train_change", "overkill": "train_overkill",
                       "overkill by ante": "train_overkill_by_ante",
                       "start share": "train_starts", "start pool": "train_pool",
@@ -1369,7 +1378,8 @@ class TrainTab(tk.Frame):
             self.shown_run = None
         branches = self.vars["train_method"].get() == "BRANCHES"
         for w in self.inputs:
-            on = (new and (branches or w is not self.decisions_input)) or (w is self.hours_input and not active)
+            own = {self.decisions_input: branches, self.games_input: not branches}.get(w, True)
+            on = (new and own) or (w is self.hours_input and not active)
             w.state(["!disabled"] if on else ["disabled"])
         name = self.vars["train_run"].get().strip()
         can_start = (new and learning.valid_run_name(name) and not learning.run_taken(name)

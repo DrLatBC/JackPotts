@@ -46,7 +46,7 @@ def test_train_command_passes_the_fields_and_the_fixed_flags():
     assert cmd[1:24] == ["-m", "rl.ppo", "train", "--run", "r1", "--start", "b187",
                          "--hours", "2.5", "--beta", "0.03", "--target-change", "0.005", "--win-bonus", "8.0",
                          "--endless-bonus", "0.0", "--overkill", "0.0", "--deck", "BLUE", "--stake", "WHITE"]
-    assert cmd[24:] == learning.TRAIN_FIXED + learning.METHOD_FIXED["SAME SEED"]
+    assert cmd[24:] == learning.TRAIN_FIXED + learning.METHOD_FIXED["SAME SEED"] + ["--games-per-step", "1024"]
     assert "--start-share" not in cmd
     assert "--games-per-step" in cmd and cmd[cmd.index("--fade") + 1] == "0"
     assert "--branch-rate" not in cmd
@@ -87,6 +87,17 @@ def test_overkill_by_ante_is_a_flag_from_the_panel_and_kept_on_resume():
     assert learning.run_settings({"overkill_by_ante": True})["overkill by ante"] is True
 
 
+def test_a_same_seed_run_takes_its_games_per_step_from_the_panel():
+    cmd = learning.train_command({**SETTINGS, "train_games": 2048})
+    assert cmd[cmd.index("--games-per-step") + 1] == "2048"
+    assert cmd.count("--games-per-step") == 1
+    assert "--games-per-step" not in learning.train_command({**SETTINGS, "train_method": "BRANCHES",
+                                                            "train_games": 2048})
+    assert learning.run_settings({"plays": 4, "games_per_step": 2048})["games per step"] == 2048
+    back = learning.resume_command({"run": "r", "plays": 4, "games_per_step": 2048})
+    assert back[back.index("--games-per-step") + 1] == "2048"
+
+
 def test_a_branch_run_takes_its_play_workers_from_the_panel():
     cmd = learning.train_command({**SETTINGS, "train_method": "BRANCHES", "train_workers": 4})
     assert cmd[cmd.index("--workers") + 1] == "4"
@@ -98,12 +109,14 @@ def test_a_runs_settings_come_from_its_saved_args_with_the_old_defaults():
     got = learning.run_settings({"branch_rate": 0.05, "deck": "RED", "stake": "GOLD", "win_bonus": 16.0,
                                  "decisions_per_step": 6000})
     assert got == {"method": "BRANCHES", "deck": "RED", "stake": "GOLD", "win bonus": 16.0, "decisions": 6000,
+                   "games per step": None,
                    "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "overkill by ante": False, "start share": 0.0,
                    "start pool": 200, "workers": 1}
     got = learning.run_settings({"branch_rate": 0.05})
     assert got["decisions"] == 2000
     got = learning.run_settings({"plays": 4, "branch_rate": 0.0})
     assert got == {"method": "SAME SEED", "deck": "BLUE", "stake": "WHITE", "win bonus": 8.0, "decisions": None,
+                   "games per step": 1024,
                    "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "overkill by ante": False, "start share": None,
                    "start pool": None, "workers": None}
     got = learning.run_settings({"branch_rate": 0.05, "overkill": 0.01, "start_share": 0.25, "start_pool": 300})

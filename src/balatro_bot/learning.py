@@ -23,11 +23,12 @@ RL_DATA = REPO / "rl" / "data"
 TRAIN_FIXED = ["--fade", "0", "--eval-every", "0.5", "--eval-games", "1000", "--final-check", "5000",
                "--threads", "4"]
 METHOD_FIXED = {
-    "SAME SEED": ["--games-per-step", "1024", "--plays", "4", "--seeds", "32"],
+    "SAME SEED": ["--plays", "4", "--seeds", "32"],
     "BRANCHES": ["--branch-rate", "0.05"],
 }
 METHODS = list(METHOD_FIXED)
 DECISIONS = 2000
+GAMES = 1024
 CHANGE = 0.005
 ENDLESS = 0.0
 OVERKILL = 0.0
@@ -116,14 +117,15 @@ def start_choice(start: str) -> tuple[str, str]:
 
 def train_command(settings: dict) -> list[str]:
     """A new run: the panel's fields, then the fixed flags of every run and of its method.
-    Decisions per step, big starts and play workers are a branch run's own fields; the change limit and
-    overkill are every run's."""
+    Decisions per step, big starts and play workers are a branch run's own fields, games per step a
+    same-seed run's; the change limit and overkill are every run's."""
     method = settings["train_method"]
     branch = (["--decisions-per-step", str(settings.get("train_decisions", DECISIONS)),
                "--start-share", str(settings.get("train_starts", STARTS)),
                "--start-pool", str(settings.get("train_pool", POOL)),
                "--workers", str(settings.get("train_workers", WORKERS))]
-              if method == "BRANCHES" else [])
+              if method == "BRANCHES" else
+              ["--games-per-step", str(settings.get("train_games", GAMES))])
     return [str(RL_PYTHONW), "-m", "rl.ppo", "train", "--run", settings["train_run"],
             "--start", settings["train_copy"], "--hours", str(settings["train_hours"]),
             "--beta", str(settings["train_beta"]),
@@ -139,13 +141,13 @@ def _fixed_args() -> dict:
     """The fixed flags a run from an older panel may lack. Runs from before the method
     choice were all same-seed runs, so those flags fill in; a branch run saved all of its
     own."""
-    fixed = TRAIN_FIXED + METHOD_FIXED["SAME SEED"]
+    fixed = TRAIN_FIXED + METHOD_FIXED["SAME SEED"] + ["--games-per-step", str(GAMES)]
     return {flag[2:].replace("-", "_"): value for flag, value in zip(fixed[::2], fixed[1::2])}
 
 
 def run_settings(args: dict) -> dict:
     """A run's method, deck, stake, win and endless bonuses, overkill (and whether it is
-    weighted by ante), change limit and (a
+    weighted by ante), change limit, (a same-seed run's) games per step and (a
     branch run's) decisions per step, big starts and play workers from the args its state.json saved; a
     run from before those options played same-seed on Blue/White with bonus 8 and stopped
     at its win."""
@@ -156,6 +158,7 @@ def run_settings(args: dict) -> dict:
             "overkill": args.get("overkill", OVERKILL),
             "overkill by ante": args.get("overkill_by_ante", False),
             "decisions": args.get("decisions_per_step", DECISIONS) if branch else None,
+            "games per step": None if branch else args.get("games_per_step", GAMES),
             "start share": args.get("start_share", STARTS) if branch else None,
             "start pool": args.get("start_pool", POOL) if branch else None,
             "workers": args.get("workers", WORKERS) if branch else None}

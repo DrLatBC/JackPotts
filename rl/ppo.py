@@ -318,6 +318,7 @@ def train(args) -> int:
            decisions=args.decisions_per_step if args.branch_rate else None,
            **{"win bonus": args.win_bonus, "endless bonus": args.endless_bonus,
               "overkill": args.overkill, "overkill by ante": args.overkill_by_ante,
+              "games per step": None if args.branch_rate else args.games_per_step,
               **({"start share": args.start_share, "start pool": args.start_pool,
                   "workers": args.workers}
                  if args.branch_rate else {})}, **progress(state, args), **last_numbers(log_path),
