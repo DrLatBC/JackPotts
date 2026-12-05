@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from balatro_bot import gui, jobs, supervisor
+from balatro_bot import gui, jobs, run_folder, supervisor
 from balatro_bot.game_server import Jackdaw
 from balatro_bot.instance_report import Reporter, batch_files
 
@@ -330,6 +330,7 @@ def train_tab(settings_file, tmp_path, monkeypatch):
     from balatro_bot import learning
 
     monkeypatch.setattr(learning, "RL_DATA", tmp_path / "rl")
+    monkeypatch.setattr(run_folder, "ROOT", tmp_path / "rl" / "ppo")
     monkeypatch.setattr(jobs, "ROOT", tmp_path / "log")
     (tmp_path / "rl" / "models").mkdir(parents=True)
     (tmp_path / "rl" / "models" / "b187.pt").write_text("")

@@ -19,7 +19,7 @@ from rl.model import Policy, Prepared, act
 from rl.ppo import scored
 from rl.table import DECK, STAKE, Reward
 from rl.train import save_model
-from balatro_bot import jobs
+from balatro_bot import jobs, run_folder
 
 
 @pytest.fixture(scope="module")
@@ -189,7 +189,7 @@ def test_the_panels_deck_and_stake_names_map_to_the_engines():
 
 def test_a_short_branch_run_writes_its_log_decisions_and_status(model, tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "ROOT", tmp_path)
-    monkeypatch.setattr(ppo, "PPO", tmp_path / "ppo")
+    monkeypatch.setattr(run_folder, "ROOT", tmp_path / "ppo")
     monkeypatch.setattr(ppo, "Reward", ByMoney)
     start = tmp_path / "start.pt"
     save_model(start, model, {"width": 32, "layers": 1}, {"training games": 0})

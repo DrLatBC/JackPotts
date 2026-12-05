@@ -94,6 +94,22 @@ def write_json(path: Path, obj, indent: int | None = 2) -> None:
     write_text(path, json.dumps(obj, indent=indent))
 
 
+def read_lines(path: Path) -> list[dict]:
+    """A JSON-lines file another process appends to: every whole line, none once it is gone.
+    A line that does not parse is one still being written."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
 _LAST_GOOD: dict[Path, dict] = {}
 
 

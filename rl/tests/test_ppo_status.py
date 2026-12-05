@@ -10,13 +10,14 @@ from argparse import Namespace
 import pytest
 
 from rl import ppo
-from balatro_bot import jobs
+from balatro_bot import jobs, run_folder
+from balatro_bot.run_folder import RunFolder
 
 
 @pytest.fixture
 def files(tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "ROOT", tmp_path)
-    monkeypatch.setattr(ppo, "PPO", tmp_path / "ppo")
+    monkeypatch.setattr(run_folder, "ROOT", tmp_path / "ppo")
     return tmp_path
 
 
@@ -39,8 +40,8 @@ DEAD_PID = 999999999
 
 def test_status_carries_progress_latest_numbers_and_the_eval(files):
     status = {"run": "r1", "phase": "running"}
-    ppo.report(status, **ppo.progress(STATE, Namespace(hours=1.0)), **ppo.latest_numbers(LINE),
-               **ppo.eval_numbers(SUMMARY))
+    ppo.report(status, **ppo.progress(STATE, Namespace(hours=1.0)), **run_folder.numbers(LINE),
+               eval=run_folder.eval_numbers(SUMMARY))
     w = written("r1")
     assert w["pid"] == os.getpid() and w["updated"] > 0
     assert (w["update"], w["hours"], w["hours total"], w["games"]) == (7, 0.5, 1.0, 7168)
@@ -56,23 +57,19 @@ def test_each_run_writes_its_own_file(files):
 
 def test_report_merges_into_the_running_status(files):
     status = {"run": "r1", "phase": "running", "doing": "playing"}
-    ppo.report(status, **ppo.eval_numbers(SUMMARY))
+    ppo.report(status, eval=run_folder.eval_numbers(SUMMARY))
     ppo.report(status, phase="stopped", doing="")
     assert written("r1")["phase"] == "stopped" and written("r1")["eval"]["update"] == 6
 
 
-def test_last_eval_is_the_newest_file(tmp_path):
-    assert ppo.last_eval(tmp_path) == {}
+def test_a_resumed_run_starts_with_its_last_updates_numbers_and_newest_eval(tmp_path):
+    folder = RunFolder(tmp_path)
+    assert ppo.resumed_numbers(folder) == {}
+    folder.log.write_text(json.dumps({**LINE, "drift": 0.001}) + "\n" + json.dumps(LINE) + "\n")
     for update in (0, 12, 3):
-        (tmp_path / f"eval_u{update:05d}.json").write_text(json.dumps({"summary": {**SUMMARY, "update": update}}))
-    assert ppo.last_eval(tmp_path)["eval"]["update"] == 12
-
-
-def test_a_resumed_run_starts_with_its_last_updates_numbers(tmp_path):
-    log = tmp_path / "log.jsonl"
-    assert ppo.last_numbers(log) == {}
-    log.write_text(json.dumps({**LINE, "drift": 0.001}) + "\n" + json.dumps(LINE) + "\n")
-    assert ppo.last_numbers(log) == {"points per game": 3.04, "agreement": 0.968, "drift": 0.0032}
+        folder.eval_file(update).write_text(json.dumps({"summary": {**SUMMARY, "update": update}}))
+    assert ppo.resumed_numbers(folder) == {"points per game": 3.04, "agreement": 0.968, "drift": 0.0032,
+                                           "eval": {**run_folder.eval_numbers(SUMMARY), "update": 12}}
 
 
 def test_claim_refuses_a_run_another_live_process_plays(files):
@@ -146,8 +143,8 @@ def test_the_options_names_and_sizes_are_jackdaws_and_the_pools():
 
 
 def test_main_refusing_a_taken_name_leaves_its_status(files, monkeypatch):
-    (ppo.PPO / "taken").mkdir(parents=True)
-    (ppo.PPO / "taken" / "log.jsonl").write_text("{}\n")
+    RunFolder.named("taken").path.mkdir(parents=True)
+    RunFolder.named("taken").log.write_text("{}\n")
     put_status("taken", phase="finished", pid=DEAD_PID, update=30)
     assert "log.jsonl exists" in _main(monkeypatch, "--run", "taken")
     assert written("taken")["phase"] == "finished"

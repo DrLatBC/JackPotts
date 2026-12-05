@@ -30,7 +30,7 @@ With ``--start-share`` that share of new main lines start from the big-starts po
 Each step's points (``rl.table.Reward``) are reduced by the drift penalty: ``beta``
 times how much more likely the playing policy found its move than the copy does
 (log-probabilities). ``beta`` falls linearly to zero over the first ``--fade`` share
-of the run. Everything is written under ``rl/data/ppo/<run>/``.
+of the run. Everything is written to the run's folder (``balatro_bot.run_folder``).
 
 Every ``train`` option, its default and what the panel passes for it is a row of
 ``balatro_bot.train_options``.
@@ -67,11 +67,11 @@ from rl.table import DECK, STAKE, Reward
 from rl.train import heads, load_model, save_model
 
 from balatro_bot.eval_compare import compare, describe  # noqa: E402  (src is on the path once rl is imported)
-from balatro_bot import jobs, train_options  # noqa: E402
+from balatro_bot import jobs, run_folder, train_options  # noqa: E402
 from balatro_bot.jobs import write_json  # noqa: E402
+from balatro_bot.run_folder import RunFolder  # noqa: E402
 
 DATA = Path(__file__).resolve().parent / "data"
-PPO = DATA / "ppo"
 BELOW_NORMAL = 0x4000
 
 
@@ -171,33 +171,18 @@ def progress(state: dict, args) -> dict:
             "hours total": args.hours, "games": state["games"]}
 
 
-def latest_numbers(line: dict) -> dict:
-    return {"points per game": line["points per finished game"],
-            "agreement": line["agreement with copy"], "drift": line["drift"]}
-
-
-def eval_numbers(summary: dict) -> dict:
-    return {"eval": {k: summary[k] for k in ("update", "win rate", "win rate +/-", "mean final ante")}}
-
-
-def last_numbers(log_path: Path) -> dict:
-    """The latest update's numbers, for a resumed run's first status."""
-    lines = log_path.read_text().splitlines() if log_path.exists() else []
-    return latest_numbers(json.loads(lines[-1])) if lines else {}
-
-
-def last_eval(out: Path) -> dict:
-    """The run's newest evaluation, for a resumed run's first status."""
-    evals = sorted(out.glob("eval_u*.json"))
-    return eval_numbers(json.loads(evals[-1].read_text())["summary"]) if evals else {}
+def resumed_numbers(folder: RunFolder) -> dict:
+    """The newest update's numbers and evaluation, for a resumed run's first status."""
+    line, ev = folder.last_line(), folder.last_eval()
+    return {**(run_folder.numbers(line) if line else {}), **({"eval": ev} if ev else {})}
 
 
 # -- fit-value ----------------------------------------------------------------
 
 
 def fit_value(args) -> int:
-    out = PPO / args.run
-    out.mkdir(parents=True, exist_ok=True)
+    folder = RunFolder.named(args.run)
+    folder.path.mkdir(parents=True, exist_ok=True)
     model, meta = load_model(DATA / "models" / f"{args.start}.pt")
     started = time.perf_counter()
     played = SelfPlay(args.run + "-value", seed=args.seed).whole_games(model, args.games, args.slots)
@@ -218,9 +203,9 @@ def fit_value(args) -> int:
         "cut short": [g["cut"] for g in played.results if g["cut"]],
     }
     print(json.dumps(result, indent=2))
-    save_model(out / "start.pt", model, model.config,
+    save_model(folder.start, model, model.config,
                {**meta, "copy": args.start, "value fit": result})
-    write_json(out / "value_fit.json", result)
+    write_json(folder.value_fit, result)
     return 0
 
 
@@ -252,39 +237,34 @@ def fit_head(model: Policy, runs: np.ndarray, target: np.ndarray, *, steps: int,
 # -- train ----------------------------------------------------------------------
 
 
-def starting_point(args, out: Path):
+def starting_point(args, folder: RunFolder):
     """The policy a run carries on from: its latest checkpoint when resuming, else the
     value-fitted start (``fit-value``), else ``--start`` (a copy's name or any saved
     policy's ``.pt`` path; ``model_file``). The drift penalty pulls toward that start."""
     if args.resume:
-        return load_model(out / "latest.pt")
-    if (out / "start.pt").exists():
-        return load_model(out / "start.pt")
+        return load_model(folder.latest)
+    if folder.start.exists():
+        return load_model(folder.start)
     if not args.start:
-        raise SystemExit(f"no {out / 'start.pt'}: pass --start <copy> or run fit-value first")
-    out.mkdir(parents=True, exist_ok=True)
+        raise SystemExit(f"no {folder.start}: pass --start <copy> or run fit-value first")
+    folder.path.mkdir(parents=True, exist_ok=True)
     model, meta = load_model(model_file(args.start))
     return model, {**meta, "copy": args.start}
 
 
-POOL_FILE = "starts.json.gz"
-
-
 def train(args) -> int:
-    out = PPO / args.run
-    log_path = out / "log.jsonl"
-    if not args.resume and log_path.exists():
-        raise SystemExit(f"{log_path} exists: pass --resume to carry on, or pick another --run")
+    folder = RunFolder.named(args.run)
+    if not args.resume and folder.log.exists():
+        raise SystemExit(f"{folder.log} exists: pass --resume to carry on, or pick another --run")
     device = pick_device(args.device)
     status = claim(args.run)
-    model, meta = starting_point(args, out)
+    model, meta = starting_point(args, folder)
     model.to(device)
     copy, _ = load_model(model_file(meta["copy"]))
     copy.to(device).eval()
     for p in copy.parameters():
         p.requires_grad_(False)
-    state_path = out / "state.json"
-    state = json.loads(state_path.read_text()) if args.resume else {
+    state = json.loads(folder.state_file.read_text()) if args.resume else {
         "updates": 0, "seconds": 0.0, "next_seed": 0, "steps": 0, "games": 0,
         "beta": args.beta, "fade_seconds": args.fade * args.hours * 3600,
         "next_eval": args.eval_every * 3600, "args": vars(args),
@@ -292,8 +272,8 @@ def train(args) -> int:
     if args.resume:
         state["args"]["hours"] = args.hours  # a resume may give the run more hours
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
-    if args.resume and (out / "optim.pt").exists():
-        opt.load_state_dict(widen_optimizer_state(torch.load(out / "optim.pt", map_location=device), opt))
+    if args.resume and folder.optimizer.exists():
+        opt.load_state_dict(widen_optimizer_state(torch.load(folder.optimizer, map_location=device), opt))
     setup = game_setup(args.deck, args.stake)
     deck, stake = setup
     reward = Reward.from_args(vars(args))
@@ -302,7 +282,7 @@ def train(args) -> int:
         if args.start_share:
             pool = StartPool(args.start_pool)
             if args.resume:
-                pool.load(out / POOL_FILE)
+                pool.load(folder.pool)
         branch_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
                          stake=stake, reward=reward, rate=args.branch_rate, draws=args.draws,
                          pool=pool, start_share=args.start_share)
@@ -318,11 +298,10 @@ def train(args) -> int:
     rng = np.random.default_rng(args.seed + state["updates"])
     eval_seeds = [(eval_seed(i), deck, stake) for i in range(1, args.eval_games + 1)]
     report(status, phase="running", copy=meta["copy"], beta=state["beta"], doing="playing",
-           **train_options.run_settings(vars(args)), **progress(state, args), **last_numbers(log_path),
-           **last_eval(out))
+           **train_options.run_settings(vars(args)), **progress(state, args), **resumed_numbers(folder))
     if not args.resume and args.eval_every:
-        save_model(out / "latest.pt", model, model.config, {**meta, "updates": 0})
-        evaluate_and_report(model, out, state, eval_seeds, status, args.workers)
+        save_model(folder.latest, model, model.config, {**meta, "updates": 0})
+        evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
     began = time.perf_counter() - state["seconds"]
     learn_args = replace_ns(args, value_coef=0.0) if args.plays > 1 else args
     while state["seconds"] < args.hours * 3600:
@@ -351,7 +330,7 @@ def train(args) -> int:
             whole = counts["all"]
             extra = {"tied share": whole["tied"] / max(whole["n"], 1),
                      "rejoined share": whole["joined"] / max(whole["n"], 1)}
-            with (out / "decisions.jsonl").open("a") as f:
+            with folder.decisions.open("a") as f:
                 f.write(json.dumps({"update": state["updates"] + 1, **counts}) + "\n")
         elif args.plays > 1:
             total = args.games_per_step or args.seeds * args.plays
@@ -406,7 +385,7 @@ def train(args) -> int:
         if pool is not None:
             line.update({"restarts finished": len(restarts),
                          "restarts won": int(sum(g["won"] for g in restarts)), **pool.stats()})
-        with log_path.open("a") as f:
+        with folder.log.open("a") as f:
             f.write(json.dumps(line) + "\n")
         shown = " ".join(f"{k.split()[0]} {v:.2f}" for k, v in extra.items())
         moved = (f"change {stats['change']:.4f}  lr {stats['lr']:.1e}  tries {stats['tries']}"
@@ -417,27 +396,27 @@ def train(args) -> int:
               f"ent {stats['entropy']:.2f}  {moved}  "
               + (f"starts {line['restarts finished']} pool {line['pool']}  " if pool is not None else "")
               + f"play {line['play s']:.0f}s learn {line['learn s']:.0f}s", flush=True)
-        save_model(out / "latest.pt", model, model.config, {**meta, "updates": state["updates"]})
-        torch.save(opt.state_dict(), out / "optim.pt")
+        save_model(folder.latest, model, model.config, {**meta, "updates": state["updates"]})
+        torch.save(opt.state_dict(), folder.optimizer)
         if pool is not None:
-            pool.save(out / POOL_FILE)
-        write_json(state_path, state)
-        report(status, **progress(state, args), **latest_numbers(line))
+            pool.save(folder.pool)
+        write_json(folder.state_file, state)
+        report(status, **progress(state, args), **run_folder.numbers(line))
         if args.eval_every and state["seconds"] >= state["next_eval"]:
             state["next_eval"] = state["seconds"] + args.eval_every * 3600
-            evaluate_and_report(model, out, state, eval_seeds, status, args.workers)
-            write_json(state_path, state)
+            evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
+            write_json(folder.state_file, state)
     if isinstance(games, (ParallelPlay, ParallelSelfPlay)):
         games.close()
-    evaluate_and_report(model, out, state, eval_seeds, status, args.workers)
+    evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
     if args.final_check:
-        final_check(model, copy, out, state, args.final_check, status, setup, args.workers)
+        final_check(model, copy, folder, state, args.final_check, status, setup, args.workers)
     report(status, phase="finished", doing="")
     jobs.learning_run(args.run).clear()
     return 0
 
 
-def final_check(model: Policy, start: Policy, out: Path, state: dict, n: int, status: dict,
+def final_check(model: Policy, start: Policy, folder: RunFolder, state: dict, n: int, status: dict,
                 setup: tuple[str, int] = (DECK, STAKE), workers: int = 1) -> dict:
     """The finished policy and the one the run started from, on the first ``n``
     evaluation seeds, compared seed by seed, won games played on into endless mode, over
@@ -446,7 +425,7 @@ def final_check(model: Policy, start: Policy, out: Path, state: dict, n: int, st
     policy's go to ``check_u<update>.json`` with the comparison."""
     report(status, doing="checking")
     seeds = [(eval_seed(i), *setup) for i in range(1, n + 1)]
-    base_path = out / f"check_start_{n}.json"
+    base_path = folder.check_start_file(n)
     base = json.loads(base_path.read_text())["games"] if base_path.exists() else None
     if base is None or any(g["won"] and "endless ante" not in g for g in base):
         base = play_split(start, seeds, workers, endless=True)
@@ -455,16 +434,17 @@ def final_check(model: Policy, start: Policy, out: Path, state: dict, n: int, st
     s = summary(rows)
     s["update"] = state["updates"]
     s["vs start"] = compare(rows, base)
-    write_json(out / f"check_u{state['updates']:05d}.json", {"summary": s, "games": rows})
+    write_json(folder.check_file(state["updates"]), {"summary": s, "games": rows})
     print(f"check u{state['updates']}: {describe(s['vs start'])}", flush=True)
     report(status, doing="", check={"update": state["updates"], **s["vs start"]})
     return s
 
 
-def evaluate_and_report(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, int]],
+def evaluate_and_report(model: Policy, folder: RunFolder, state: dict, seeds: list[tuple[str, str, int]],
                         status: dict, workers: int = 1) -> None:
     report(status, doing="evaluating")
-    report(status, doing="playing", **eval_numbers(evaluate(model, out, state, seeds, workers)))
+    s = evaluate(model, folder, state, seeds, workers)
+    report(status, doing="playing", eval=run_folder.eval_numbers(s))
 
 
 def update(model: Policy, opt, prep: Prepared, old_logp, adv, ret, args, rng) -> dict:
@@ -583,7 +563,7 @@ def copy_state(d):
     return d
 
 
-def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, int]],
+def evaluate(model: Policy, folder: RunFolder, state: dict, seeds: list[tuple[str, str, int]],
              workers: int = 1) -> dict:
     """The most likely action on the evaluation ``(seed, deck, stake)``s, over ``workers``
     play processes; saved per update number.
@@ -591,7 +571,7 @@ def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, 
     game, outside the eval file the panel reads whole."""
     started = time.perf_counter()
     rows = play_split(model, seeds, workers, record=True)
-    with gzip.open(out / f"packs_u{state['updates']:05d}.jsonl.gz", "wt", encoding="utf-8") as f:
+    with gzip.open(folder.packs_file(state["updates"]), "wt", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps({"seed": r["seed"], "won": r["won"], "ante": r["ante"],
                                 "packs": r.pop("packs"), "plays": r.pop("plays")}) + "\n")
@@ -600,8 +580,8 @@ def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, 
     s["seconds"] = time.perf_counter() - started
     s["update"] = state["updates"]
     s["hours"] = state["seconds"] / 3600
-    write_json(out / f"eval_u{state['updates']:05d}.json", {"summary": s, "games": rows})
-    shutil.copyfile(out / "latest.pt", out / f"u{state['updates']:05d}.pt")
+    write_json(folder.eval_file(state["updates"]), {"summary": s, "games": rows})
+    shutil.copyfile(folder.latest, folder.save(state["updates"]))
     print(f"eval u{state['updates']}: {s['games']} seeds, win {s['win rate']:.2%} "
           f"(+/- {s['win rate +/-']:.2%}), mean ante {s['mean final ante']:.3f}, "
           f"{s['seconds']:.0f}s"

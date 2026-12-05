@@ -15,7 +15,7 @@ import logging
 import threading
 from pathlib import Path
 
-from balatro_bot import dashboard_client, jobs, learning
+from balatro_bot import dashboard_client, jobs, learning, run_folder
 from balatro_bot.eval_compare import describe
 from balatro_bot.joker_effects.scoring_phase import joker_role
 from balatro_bot.joker_registry import JOKERS
@@ -24,20 +24,6 @@ logger = logging.getLogger(__name__)
 
 INTERVAL = 30.0
 CHUNK = 500  # log lines or stream games per send
-
-
-def _lines(path: Path) -> list[dict]:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    out = []
-    for line in text.splitlines():
-        try:
-            out.append(json.loads(line))
-        except ValueError:
-            continue  # a line still being written
-    return out
 
 
 def _size(path: Path) -> int:
@@ -72,11 +58,11 @@ def with_joker_names(summary: dict) -> dict:
 
 def summaries(name: str) -> list[dict]:
     """The run's evaluation and final-check summaries, oldest first."""
-    folder = learning.run_dir(name)
+    folder = run_folder.RunFolder.named(name)
     out = []
-    for kind, pattern in (("eval", "eval_u*.json"), ("check", "check_u*.json")):
-        for path in sorted(folder.glob(pattern)):
-            s = learning._eval_summary(path)
+    for kind, paths in (("eval", folder.evals()), ("check", folder.checks())):
+        for path in paths:
+            s = run_folder.summary(path)
             if s is not None and isinstance(s.get("update"), int):
                 out.append({"kind": kind, "summary": with_joker_names(s)})
     return out
@@ -97,9 +83,9 @@ class Uploader:
     def sync_run(self, row: dict) -> None:
         name = row["run"]
         view = overview(row)
-        log = learning.run_dir(name) / "log.jsonl"
+        folder = run_folder.RunFolder.named(name)
         evals = summaries(name)
-        mark = (json.dumps(view, sort_keys=True, default=str), _size(log), json.dumps(evals, sort_keys=True))
+        mark = (json.dumps(view, sort_keys=True, default=str), _size(folder.log), json.dumps(evals, sort_keys=True))
         if self.seen.get(name) == mark:
             return
         held = self.held.get(name)
@@ -107,7 +93,7 @@ class Uploader:
             held = self.post(f"/api/ingest/training/{name}", {"overview": view})
             if held is None:
                 return
-        updates = [u for u in _lines(log) if isinstance(u.get("update"), int) and u["update"] > held["last_update"]]
+        updates = [u for u in folder.lines() if isinstance(u.get("update"), int) and u["update"] > held["last_update"]]
         known = {(k, u) for k, us in held["evals"].items() for u in us}
         # A final check is replaced in place once it finishes, so checks always go.
         new = [e for e in evals if e["kind"] == "check" or (e["kind"], e["summary"]["update"]) not in known]
@@ -138,7 +124,7 @@ class Uploader:
             if reply is None:
                 return
             self.stream_last, self.stream_known = reply.get("last_ended"), True
-        games = [g for g in _lines(games_path)
+        games = [g for g in jobs.read_lines(games_path)
                  if g.get("ended") is not None and (self.stream_last is None or g["ended"] > self.stream_last)]
         while True:
             reply = self.post("/api/ingest/stream", {"status": status, "now": now, "games": games[:CHUNK]})

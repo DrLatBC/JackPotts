@@ -8,14 +8,14 @@ Learning runs are ``rl.ppo train`` (``rl/data/ppo/<run>/``). The stream is
 
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
-from balatro_bot import jobs, train_options
+from balatro_bot import jobs, run_folder, train_options
 from balatro_bot.eval_compare import compare
 from balatro_bot.jobs import read_json
 from balatro_bot.config import REPO, venv_python
+from balatro_bot.run_folder import RunFolder
 
 RL_PYTHONW = venv_python("rl", windowless=True)
 # A GPU run needs the ROCm build of torch, which lives in its own environment.
@@ -26,10 +26,6 @@ RUN_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345
 # A run with no status file whose log changed this recently may still be playing from
 # a terminal on code older than the status file; the panel won't offer to resume it.
 OUTSIDE_SECS = 600
-
-
-def run_dir(name: str) -> Path:
-    return RL_DATA / "ppo" / name
 
 
 def copies() -> list[str]:
@@ -43,18 +39,18 @@ def valid_run_name(name: str) -> bool:
 
 def run_taken(name: str) -> bool:
     """True when a run of this name has finished an update; train refuses to start it again."""
-    return valid_run_name(name) and (run_dir(name) / "log.jsonl").exists()
+    return valid_run_name(name) and RunFolder.named(name).log.exists()
 
 
 def run_state(name: str) -> dict | None:
-    return read_json(run_dir(name) / "state.json") if valid_run_name(name) else None
+    return RunFolder.named(name).state() if valid_run_name(name) else None
 
 
 def resumable(name: str, hours: float | None = None) -> bool:
     """True when the run saved progress and has hours left to play: of its own total,
     or of ``hours`` when a resume gives it a new one."""
     state = run_state(name)
-    if state is None or not (run_dir(name) / "latest.pt").exists():
+    if state is None or not RunFolder.named(name).latest.exists():
         return False
     total = state["args"]["hours"] if hours is None else hours
     return state["seconds"] < total * 3600
@@ -156,94 +152,45 @@ def training_summary(status: dict) -> str:
 # ── The run list and its history ──
 
 
-_EVALS: dict[tuple[str, int], dict] = {}
-
-
-def _last_line(path: Path) -> dict:
-    try:
-        with path.open("rb") as f:
-            f.seek(0, 2)
-            f.seek(max(0, f.tell() - 16384))
-            lines = f.read().decode("utf-8", "replace").splitlines()
-        return json.loads(lines[-1]) if lines else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _eval_summary(path: Path) -> dict | None:
-    """An evaluation file's summary; each file is read once (they hold every game)."""
-    try:
-        key = (str(path), path.stat().st_mtime_ns)
-    except OSError:
-        return None
-    if key not in _EVALS:
-        try:
-            _EVALS[key] = json.loads(path.read_text(encoding="utf-8"))["summary"]
-        except (OSError, ValueError, KeyError):
-            return None
-    return _EVALS[key]
-
-
 def last_eval(name: str) -> dict | None:
-    evals = sorted(run_dir(name).glob("eval_u*.json"))
-    s = _eval_summary(evals[-1]) if evals else None
-    return None if s is None else {k: s[k] for k in ("update", "win rate", "win rate +/-", "mean final ante")}
-
-
-_GAMES: dict[tuple[str, int], list] = {}
-
-
-def _eval_games(path: Path) -> list | None:
-    """An evaluation file's games; each file is read once."""
-    try:
-        key = (str(path), path.stat().st_mtime_ns)
-    except OSError:
-        return None
-    if key not in _GAMES:
-        try:
-            _GAMES[key] = json.loads(path.read_text(encoding="utf-8"))["games"]
-        except (OSError, ValueError, KeyError):
-            return None
-    return _GAMES[key]
+    return RunFolder.named(name).last_eval()
 
 
 def eval_vs_start(name: str) -> dict | None:
     """The newest evaluation against update 0's (the policy the run started from) on the
     same seeds, seed by seed; None before a second evaluation."""
-    evals = sorted(run_dir(name).glob("eval_u*.json"))
-    if len(evals) < 2 or evals[0].name != "eval_u00000.json":
+    folder = RunFolder.named(name)
+    evals = folder.evals()
+    if len(evals) < 2 or evals[0] != folder.eval_file(0):
         return None
-    games, base = _eval_games(evals[-1]), _eval_games(evals[0])
+    games, base = run_folder.games(evals[-1]), run_folder.games(evals[0])
     c = compare(games, base) if games and base else None
-    return None if c is None else {"update": int(evals[-1].stem[6:]), **c}
+    return None if c is None else {"update": run_folder.update_of(evals[-1]), **c}
 
 
 def last_check(name: str) -> dict | None:
     """The newest final check (``rl.ppo --final-check``): the run against its start."""
-    checks = sorted(run_dir(name).glob("check_u*.json"))
-    s = _eval_summary(checks[-1]) if checks else None
+    s = RunFolder.named(name).last_check()
     return None if s is None or not s.get("vs start") else {"update": s["update"], **s["vs start"]}
 
 
 def run_overview(name: str, status: dict | None, now: float | None = None) -> dict | None:
     """One row of the run list: the run's status when it has one, else what its files
     say. None for a folder that holds no run."""
-    folder = run_dir(name)
-    log, state_path = folder / "log.jsonl", folder / "state.json"
-    if status is None and not log.exists() and not state_path.exists():
+    folder = RunFolder.named(name)
+    if status is None and not folder.holds_run():
         return None
     state = run_state(name) or {}
     args = state.get("args", {})
-    line = _last_line(log) if log.exists() else {}
-    activity = max((p.stat().st_mtime for p in (log, state_path) if p.exists()), default=0.0)
+    line = folder.last_line()
+    activity = max((p.stat().st_mtime for p in (folder.log, folder.state_file) if p.exists()), default=0.0)
     row = {
         "run": name, "copy": args.get("start") or None, "beta": state.get("beta"),
         **(train_options.run_settings(args) if args else {}),
         "update": state.get("updates", line.get("update", 0)),
         "hours": state.get("seconds", 0.0) / 3600, "hours total": args.get("hours"),
         "games": state.get("games", line.get("games", 0)),
-        "points per game": line.get("points per finished game"),
-        "agreement": line.get("agreement with copy"), "drift": line.get("drift"),
+        **run_folder.numbers(line),
         "eval": last_eval(name), "check": last_check(name), "updated": activity,
     }
     if status is not None:
@@ -265,8 +212,7 @@ def run_overview(name: str, status: dict | None, now: float | None = None) -> di
 
 def list_runs(statuses: dict[str, dict], now: float | None = None) -> list[dict]:
     """Every run, the ones playing first, then the most recently active."""
-    folder = RL_DATA / "ppo"
-    names = {p.name for p in folder.glob("*") if p.is_dir()} | set(statuses)
+    names = set(run_folder.names()) | set(statuses)
     rows = [r for r in (run_overview(n, statuses.get(n), now) for n in names) if r is not None]
     return sorted(rows, key=lambda r: (r["phase"] not in TRAIN_ACTIVE, -r["updated"]))
 
@@ -279,35 +225,25 @@ class History:
         self._data: dict[str, dict] = {}
 
     def of(self, name: str) -> dict:
-        folder = run_dir(name)
-        log = folder / "log.jsonl"
-        evals = sorted(folder.glob("eval_u*.json"))
-        key = (log.stat().st_size if log.exists() else -1, tuple(p.name for p in evals))
+        folder = RunFolder.named(name)
+        evals = folder.evals()
+        key = (folder.log.stat().st_size if folder.log.exists() else -1, tuple(p.name for p in evals))
         if self._key.get(name) != key:
-            self._data[name] = self._read(log, evals)
+            self._data[name] = self._read(folder, evals)
             self._key[name] = key
         return self._data[name]
 
     @staticmethod
-    def _read(log: Path, evals: list[Path]) -> dict:
-        data = {"update": [], "points": [], "agreement": [], "drift": [], "evals": []}
-        try:
-            lines = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
-        except OSError:
-            lines = []
-        for text in lines:
-            try:
-                line = json.loads(text)
-            except ValueError:
-                continue
+    def _read(folder: RunFolder, evals: list[Path]) -> dict:
+        data = {"update": [], "points per game": [], "agreement": [], "drift": [], "evals": []}
+        for line in folder.lines():
             data["update"].append(line.get("update"))
-            data["points"].append(line.get("points per finished game"))
-            data["agreement"].append(line.get("agreement with copy"))
-            data["drift"].append(line.get("drift"))
+            for k, v in run_folder.numbers(line).items():
+                data[k].append(v)
         for path in evals:
-            s = _eval_summary(path)
+            s = run_folder.summary(path)
             if s is not None:
-                data["evals"].append((s["update"], s["win rate"], s["win rate +/-"], s["mean final ante"]))
+                data["evals"].append(tuple(run_folder.eval_numbers(s).values()))
         return data
 
 
@@ -323,9 +259,9 @@ def read_stream() -> tuple[dict | None, dict | None]:
 def model_sources() -> list[str]:
     """What the stream can play: ``run <name>`` for each run with a save, newest first,
     then ``copy <name>`` for each copy."""
-    runs = sorted((p for p in (RL_DATA / "ppo").glob("*") if (p / "latest.pt").exists()),
-                  key=lambda p: -(p / "latest.pt").stat().st_mtime)
-    return [f"run {p.name}" for p in runs] + [f"copy {c}" for c in copies()]
+    runs = sorted((f for f in map(RunFolder.named, run_folder.names()) if f.latest.exists()),
+                  key=lambda f: -f.latest.stat().st_mtime)
+    return [f"run {f.name}" for f in runs] + [f"copy {c}" for c in copies()]
 
 
 def checkpoints(source: str) -> list[str]:
@@ -334,7 +270,7 @@ def checkpoints(source: str) -> list[str]:
     kind, name = source.split(" ", 1)
     if kind == "copy":
         return [name]
-    return ["latest"] + sorted((p.stem for p in run_dir(name).glob("u*.pt")), reverse=True)
+    return ["latest"] + [p.stem for p in reversed(RunFolder.named(name).saves())]
 
 
 def model_choice(source: str, checkpoint: str) -> tuple[Path, bool]:
@@ -342,7 +278,7 @@ def model_choice(source: str, checkpoint: str) -> tuple[Path, bool]:
     kind, name = source.split(" ", 1)
     if kind == "copy":
         return RL_DATA / "models" / f"{name}.pt", False
-    return run_dir(name) / f"{checkpoint}.pt", checkpoint == "latest"
+    return RunFolder.named(name).path / f"{checkpoint}.pt", checkpoint == "latest"
 
 
 def choice_of(model: str) -> tuple[str, str]:

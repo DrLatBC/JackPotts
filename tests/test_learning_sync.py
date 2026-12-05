@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from balatro_bot import jobs, learning, learning_sync
+from balatro_bot import jobs, learning, learning_sync, run_folder
 from balatro_bot.learning_sync import Uploader
 
 
@@ -45,6 +45,7 @@ class FakeDashboard:
 @pytest.fixture
 def files(tmp_path, monkeypatch):
     monkeypatch.setattr(learning, "RL_DATA", tmp_path / "rl")
+    monkeypatch.setattr(run_folder, "ROOT", tmp_path / "rl" / "ppo")
     monkeypatch.setattr(jobs, "ROOT", tmp_path / "log")
     return tmp_path
 

@@ -1068,7 +1068,7 @@ class TrainTab(tk.Frame):
         cards.pack(fill="x", pady=(px(10), 0))
         self.card_notes: dict[str, tk.Label] = {}
         self.card_vals, self.card_labels = _stat_cards(cards, (
-            ("update", "UPDATE"), ("hours", "HOURS"), ("games", "GAMES"), ("points", "POINTS"),
+            ("update", "UPDATE"), ("hours", "HOURS"), ("games", "GAMES"), ("points per game", "POINTS"),
             ("agreement", "AGREEMENT"), ("drift", "DRIFT"), ("eval", "EVAL WINS"), ("ante", "EVAL ANTE"),
             ("endless", "ENDLESS")),
             size=12, notes=self.card_notes)
@@ -1082,7 +1082,7 @@ class TrainTab(tk.Frame):
         charts.pack(fill="both", expand=True, pady=(px(10), 0))
         tooltip = self.panel.tooltip
         self.charts = {
-            "points": LineChart(charts, tooltip, "POINTS PER GAME", _num(2)),
+            "points per game": LineChart(charts, tooltip, "POINTS PER GAME", _num(2)),
             "agreement": LineChart(charts, tooltip, "AGREEMENT WITH THE COPY", _pct),
             "drift": LineChart(charts, tooltip, "DRIFT FROM THE COPY", _num(4)),
             "eval": LineChart(charts, tooltip, "EVAL WIN RATE", _pct),
@@ -1092,7 +1092,7 @@ class TrainTab(tk.Frame):
             charts.columnconfigure(col, weight=1, uniform="chart")
         charts.rowconfigure(0, weight=1)
         charts.rowconfigure(1, weight=1)
-        for i, key in enumerate(("points", "agreement", "drift")):
+        for i, key in enumerate(("points per game", "agreement", "drift")):
             self.charts[key].grid(row=0, column=2 * i, columnspan=2, sticky="nsew",
                                   padx=(0 if i == 0 else px(8), 0), pady=(0, px(8)))
         for i, key in enumerate(("eval", "ante")):
@@ -1358,10 +1358,9 @@ class TrainTab(tk.Frame):
         if self.row is not None and self.phase != "starting":
             shown = {"update": f"{row.get('update', 0):,}", "games": f"{row.get('games', 0):,}"}
             shown["hours"] = f"{row.get('hours', 0):.2f}"
-            for key, field, fmt in (("points", "points per game", _num(2)), ("agreement", "agreement", _pct),
-                                    ("drift", "drift", _num(4))):
-                if row.get(field) is not None:
-                    shown[key] = fmt(row[field])
+            for key, fmt in (("points per game", _num(2)), ("agreement", _pct), ("drift", _num(4))):
+                if row.get(key) is not None:
+                    shown[key] = fmt(row[key])
             ev = row.get("eval")
             if ev:
                 shown["eval"], shown["ante"] = _pct(ev["win rate"]), f"{ev['mean final ante']:.2f}"
@@ -1391,9 +1390,9 @@ class TrainTab(tk.Frame):
                 note.configure(text="")
 
     def _fill_charts(self) -> None:
-        data = self.history.of(self.selected) if self.selected else {"update": [], "points": [],
+        data = self.history.of(self.selected) if self.selected else {"update": [], "points per game": [],
                                                                      "agreement": [], "drift": [], "evals": []}
-        for key in ("points", "agreement", "drift"):
+        for key in ("points per game", "agreement", "drift"):
             self.charts[key].set(data["update"], data[key])
         evals = data["evals"]
         self.charts["eval"].set([e[0] for e in evals], [e[1] for e in evals], [e[2] for e in evals])

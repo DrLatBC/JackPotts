@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from balatro_bot import jobs, learning, train_options
+from balatro_bot import jobs, learning, run_folder, train_options
 
 SETTINGS = {"train_run": "r1", "train_copy": "b187", "train_hours": 1.0, "train_beta": 0.1,
             "train_method": "SAME SEED", "train_bonus": 8.0, "train_deck": "BLUE", "train_stake": "WHITE"}
@@ -17,6 +17,7 @@ SETTINGS = {"train_run": "r1", "train_copy": "b187", "train_hours": 1.0, "train_
 def rl_files(tmp_path, monkeypatch):
     """A throwaway rl/data and bot_log for the learning-run side of the panel."""
     monkeypatch.setattr(learning, "RL_DATA", tmp_path / "rl")
+    monkeypatch.setattr(run_folder, "ROOT", tmp_path / "rl" / "ppo")
     monkeypatch.setattr(jobs, "ROOT", tmp_path / "log")
     (tmp_path / "rl" / "models").mkdir(parents=True)
     return tmp_path
@@ -274,12 +275,12 @@ def test_history_reads_again_only_when_the_files_grow(rl_files):
     _log(run, [LINE])
     history = learning.History()
     first = history.of("h")
-    assert first["points"] == [3.1] and first["evals"] == []
+    assert first["points per game"] == [3.1] and first["evals"] == []
     assert history.of("h") is first
     _log(run, [LINE, {**LINE, "update": 4, "points per finished game": 3.4}])
     _eval(run, 4, 0.07, 4.3)
     again = history.of("h")
-    assert again["update"] == [3, 4] and again["points"] == [3.1, 3.4]
+    assert again["update"] == [3, 4] and again["points per game"] == [3.1, 3.4]
     assert again["evals"] == [(4, 0.07, 0.007, 4.3)]
 
 

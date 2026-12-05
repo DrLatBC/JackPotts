@@ -36,7 +36,6 @@ import torch
 
 DATA = Path(__file__).resolve().parent / "data"
 OUT = DATA / "noise"
-PPO = DATA / "ppo"
 
 
 def flat_grad(model) -> np.ndarray:
@@ -163,12 +162,14 @@ def measure(args) -> int:
     from rl.model import Prepared
     from rl.train import load_model
 
-    run_dir = PPO / args.run
-    run_args = json.loads((run_dir / "state.json").read_text())["args"]
+    from balatro_bot.run_folder import RunFolder
+
+    folder = RunFolder.named(args.run)
+    run_args = json.loads(folder.state_file.read_text())["args"]
     label = args.label or f"{Path(args.save).parent.name}-{Path(args.save).stem}"
     per = -(-args.chunks // args.workers)
     jobs = [{"worker": w, "save": args.save, "args": run_args, "label": label,
-             "pool": str(run_dir / "starts.json.gz"), "threads": args.threads,
+             "pool": str(folder.pool), "threads": args.threads,
              "chunks": min(per, args.chunks - w * per), "chunk": args.chunk}
             for w in range(args.workers) if args.chunks - w * per > 0]
     t0 = time.perf_counter()
