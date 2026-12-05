@@ -11,7 +11,8 @@ through files. Each job has one folder under ``ROOT``:
 
 Beside them sit the job's own files (``Job.file``). The panel shows a job it started
 through ``Launch`` until the job's first status. A job's launcher ties its children
-to itself (``tie_children``) and clears its ports first (``kill_port_processes``).
+to itself (``tie_children``), clears its ports first (``kill_port_processes``), starts
+them printing into the job's files (``start``) and reads their last line (``tail``).
 Standard library and ``config`` only: the learning run and the stream's player import
 this from ``.venv-rl``.
 """
@@ -232,23 +233,15 @@ class Job:
     # -- launching ----------------------------------------------------------------
 
     def spawn(self, cmd: list[str], append: bool = False) -> subprocess.Popen:
-        """Start the job windowless in its own process group, printing into
-        ``console.log``; it outlives the panel."""
+        """Start the job in its own process group, printing into ``console.log``; it
+        outlives the panel."""
         self.folder.mkdir(parents=True, exist_ok=True)
         self.clear()
-        flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-                 if sys.platform == "win32" else 0)
-        with open(self.file("console.log"), "a" if append else "w", encoding="utf-8") as out:
-            return subprocess.Popen([str(c) for c in cmd], cwd=str(REPO), stdout=out,
-                                    stderr=subprocess.STDOUT, creationflags=flags)
+        return start(cmd, self.file("console.log"), append=append, own_group=True)
 
     def console_tail(self) -> str:
         """The last line the job printed."""
-        try:
-            lines = self.file("console.log").read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return ""
-        return next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
+        return tail(self.file("console.log"))
 
 
 class Launch:
@@ -282,6 +275,25 @@ class Launch:
 
 
 # -- processes ----------------------------------------------------------------------
+
+def start(cmd: list, log: Path, append: bool = False, own_group: bool = False) -> subprocess.Popen:
+    """A windowless child in the repo folder, everything it prints going into ``log``."""
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NO_WINDOW | (subprocess.CREATE_NEW_PROCESS_GROUP if own_group else 0)
+    with open(log, "a" if append else "w", encoding="utf-8") as out:
+        return subprocess.Popen([str(c) for c in cmd], cwd=str(REPO), stdout=out,
+                                stderr=subprocess.STDOUT, creationflags=flags)
+
+
+def tail(path: Path) -> str:
+    """The last line of a log that isn't blank; "" while it can't be read."""
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    return next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
+
 
 def kill_port_processes(ports: list[int]) -> int:
     """Force-kill whatever listens on or is connected to these ports; the count killed."""

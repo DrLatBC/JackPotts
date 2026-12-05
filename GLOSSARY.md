@@ -158,6 +158,10 @@ _Avoid_: Run setting (that is how a run's chosen options are shown), parameter
 A model playing the visible game, move for move, for viewers.
 _Avoid_: Live run
 
+**Player**:
+The stream's model process (`rl.stream`), which the stream launcher starts once the game is up and which plays that game.
+_Avoid_: Bot (the rule bot plays batches), agent
+
 **Table**:
 One run being played by the model in Jackdaw: how it started (a seed, a big-starts game or a copy of another table), its moves, its points and its end-of-run row. Self-play, evaluation and branch training all play their games on tables.
 _Avoid_: Slot, line, env, episode

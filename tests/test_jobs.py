@@ -171,6 +171,17 @@ def test_spawn_prints_into_the_console_log(root):
     assert job.console_tail() == "second"
 
 
+def test_start_prints_into_its_log_and_tail_reads_the_last_line(tmp_path, monkeypatch):
+    seen = {}
+    real = subprocess.Popen
+    monkeypatch.setattr(jobs.subprocess, "Popen", lambda cmd, **kw: seen.update(kw) or real(cmd, **kw))
+    log = tmp_path / "player.log"
+    jobs.start([sys.executable, "-c", "print('one'); print('two'); print()"], log).wait()
+    assert jobs.tail(log) == "two"
+    assert seen["creationflags"] == (subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+    assert jobs.tail(tmp_path / "missing.log") == ""
+
+
 def test_learning_runs_lists_runs_with_a_status(root):
     jobs.learning_run("b").report({"phase": "stopped"})
     jobs.learning_run("a").report({"phase": "stopped"})
