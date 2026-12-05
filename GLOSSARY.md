@@ -150,6 +150,10 @@ _Avoid_: Run (alone), training session
 A learning run's files (`rl/data/ppo/<run>/`): its log, state, saves, evaluations and final checks.
 _Avoid_: Run dir, output folder
 
+**Train view**:
+What the control panel's Train tab shows, decided from the run list and the form: the learning run it follows, the form's values and enabled fields, the buttons, the note, the cards and the tray messages.
+_Avoid_: Run view (that is the bot's view of one game), tab state
+
 **Train option**:
 One setting of a learning run (`rl.ppo train`'s flags), with two defaults: the old value a run that never set it plays with, and the new value the panel starts a new run at.
 _Avoid_: Run setting (that is how a run's chosen options are shown), parameter

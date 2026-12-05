@@ -345,11 +345,12 @@ def test_the_train_tab_has_a_field_per_panel_option_enabled_by_method(train_tab)
     from balatro_bot.train_options import BY_FIELD
 
     assert set(train_tab.vars) == set(BY_FIELD) - {"train_copy"} | {"train_source", "train_save"}
+    assert {key for _, key in train_tab.inputs} == set(train_tab.vars)
     enabled = {}
     for method in ("BRANCHES", "SAME SEED"):
         train_tab.vars["train_method"].set(method)
-        train_tab._fill_head()
-        enabled[method] = {o.key for w, o in train_tab.inputs if o and "disabled" not in w.state()}
+        enabled[method] = {BY_FIELD[key].key for w, key in train_tab.inputs
+                           if key in BY_FIELD and "disabled" not in w.state()}
     assert {"decisions_per_step", "start_share", "start_pool"} <= enabled["BRANCHES"] - enabled["SAME SEED"]
     assert enabled["SAME SEED"] - enabled["BRANCHES"] == {"games_per_step"}
 

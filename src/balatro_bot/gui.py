@@ -25,18 +25,20 @@ import time
 import tkinter as tk
 import webbrowser
 from ctypes import wintypes
+from dataclasses import replace
 from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
 import httpx
 
-from balatro_bot import jobs, learning, train_options, twitch
+from balatro_bot import jobs, learning, train_options, train_view, twitch
 from balatro_bot.eval_compare import describe
 from balatro_bot.learning_sync import Uploader as LearningUploader
 from balatro_bot.config import LOG_DIR, venv_python
 from balatro_bot.supervisor import BASE_PORT, MAX_INSTANCES, PORT_SPAN
 from balatro_bot.train_options import BY_FIELD, BY_KEY, DECKS, OPTIONS, STAKES
+from balatro_bot.train_view import num, pct
 
 ICON_FILE = Path(__file__).parent / "assets" / "jackpotts.ico"
 # Without its own app ID, Windows groups the window under pythonw.exe and shows Python's icon.
@@ -733,14 +735,6 @@ def _blend(a: str, b: str, t: float) -> str:
     return "#" + "".join(f"{round(x + (y - x) * t):02x}" for x, y in zip(ca, cb))
 
 
-def _pct(v: float) -> str:
-    return f"{v:.1%}"
-
-
-def _num(digits: int):
-    return lambda v: f"{round(v, digits) + 0.0:.{digits}f}"  # + 0.0 turns -0.0 into 0.0
-
-
 class LineChart(tk.Canvas):
     """One measure by update: a gold line (dots when there are few points), a recessive
     grid, the latest value in the corner, and a crosshair with the value on hover.
@@ -947,37 +941,37 @@ def _stat_cards(parent: tk.Misc, specs, *, size: int = 13, notes: dict | None = 
     return values, labels
 
 
-def _gain_colour(gain: float, se: float) -> str:
-    """Green or red once a gain is more than two standard errors from nothing."""
-    if gain > 2 * se:
-        return GREEN
-    if gain < -2 * se:
-        return RED
-    return MUTED
-
-
 def _fill_cards(values: dict, labels: dict, shown: dict) -> None:
     for key, var in values.items():
         var.set(shown.get(key, "—"))
         labels[key].configure(fg=GOLD if key in shown else DIM)
 
 
+TONE_COLOURS = {"up": GREEN, "down": RED, "flat": MUTED}
+TRAIN_DISK = train_view.LearningDisk()
+
+
 class TrainTab(tk.Frame):
     """Learning runs: the run list, the chosen run's settings, controls and numbers, and
-    its charts by update."""
+    its charts by update. What it shows is decided by ``train_view.show``."""
 
     def __init__(self, master: tk.Misc, panel: "ControlPanel") -> None:
         super().__init__(master, bg=BG)
         self.panel = panel
         self.history = learning.History()
         self.rows: list[dict] = []
-        self.row: dict | None = None
-        self.selected: str | None = None
-        self.pinned = False
-        self.phase = "idle"
-        self.playing: set[str] = set()
+        self.state = train_view.TrainState()
         self.launch: jobs.Launch | None = None
         self._build(load_settings())
+        self._redraw()
+
+    @property
+    def selected(self) -> str | None:
+        return self.state.selected
+
+    @property
+    def playing(self) -> frozenset[str]:
+        return self.state.playing
 
     def _build(self, s: dict) -> None:
         tip = self.panel._tip
@@ -1009,8 +1003,9 @@ class TrainTab(tk.Frame):
                   ["endless_bonus", ("overkill", "overkill_by_ante"), "start_share", "start_pool", "workers",
                    "device"]]
         own = {"START": self.source_input, "SAVE": self.save_input}
-        self.inputs: list[tuple[tk.Widget, train_options.Option | None]] = [
-            (self.source_input, None), (self.save_input, None)]
+        # Each input by the settings key it edits.
+        self.inputs: list[tuple[tk.Widget, str]] = [
+            (self.source_input, "train_source"), (self.save_input, "train_save")]
         for r, keys in enumerate(layout):
             for col, key in enumerate(keys):
                 if key in own:
@@ -1025,12 +1020,11 @@ class TrainTab(tk.Frame):
                     row=2 * r, column=col, sticky="w", padx=(0, px(12)),
                     pady=(px(8) if r else 0, px(3)))
                 widget.grid(row=2 * r + 1, column=col, sticky="w", padx=(0, px(12)))
-        self.vars["train_run"].trace_add("write", lambda *_: self.refresh() if self.selected is None else None)
+        self.vars["train_run"].trace_add("write", lambda *_: self._redraw() if self.selected is None else None)
         self.vars["train_source"].trace_add("write", lambda *_: self._sync_saves())
-        self.vars["train_hours"].trace_add("write", lambda *_: self._fill_head() if self.selected else None)
-        self.vars["train_method"].trace_add("write", lambda *_: self._fill_head() if self.selected is None else None)
+        self.vars["train_hours"].trace_add("write", lambda *_: self._redraw() if self.selected else None)
+        self.vars["train_method"].trace_add("write", lambda *_: self._redraw() if self.selected is None else None)
         self._sync_saves()
-        self.shown_run: str | None = None
 
         buttons = tk.Frame(head, bg=BG)
         buttons.pack(side="left", fill="y", padx=(px(12), 0))
@@ -1069,20 +1063,20 @@ class TrainTab(tk.Frame):
             ("endless", "ENDLESS")),
             size=12, notes=self.card_notes)
         for key in ("eval", "ante"):
-            tip(self.card_labels[key], self._vs_start_tip)
-            tip(self.card_notes[key], self._vs_start_tip)
+            tip(self.card_labels[key], lambda: self.view.vs_start_tip)
+            tip(self.card_notes[key], lambda: self.view.vs_start_tip)
         for widget in (self.card_labels["endless"], self.card_notes["endless"]):
-            tip(widget, self._endless_tip)
+            tip(widget, lambda: self.view.endless_tip)
 
         charts = tk.Frame(right, bg=BG)
         charts.pack(fill="both", expand=True, pady=(px(10), 0))
         tooltip = self.panel.tooltip
         self.charts = {
-            "points per game": LineChart(charts, tooltip, "POINTS PER GAME", _num(2)),
-            "agreement": LineChart(charts, tooltip, "AGREEMENT WITH THE COPY", _pct),
-            "drift": LineChart(charts, tooltip, "DRIFT FROM THE COPY", _num(4)),
-            "eval": LineChart(charts, tooltip, "EVAL WIN RATE", _pct),
-            "ante": LineChart(charts, tooltip, "EVAL MEAN FINAL ANTE", _num(2)),
+            "points per game": LineChart(charts, tooltip, "POINTS PER GAME", num(2)),
+            "agreement": LineChart(charts, tooltip, "AGREEMENT WITH THE COPY", pct),
+            "drift": LineChart(charts, tooltip, "DRIFT FROM THE COPY", num(4)),
+            "eval": LineChart(charts, tooltip, "EVAL WIN RATE", pct),
+            "ante": LineChart(charts, tooltip, "EVAL MEAN FINAL ANTE", num(2)),
         }
         for col in range(6):
             charts.columnconfigure(col, weight=1, uniform="chart")
@@ -1111,13 +1105,13 @@ class TrainTab(tk.Frame):
                                  textvariable=var)
         if o.tip:
             self.panel._tip(widget, o.tip)
-        self.inputs.append((widget, o))
+        self.inputs.append((widget, o.field))
         return widget
 
     # ── Actions ──
 
     def select(self, name: str | None) -> None:
-        self.selected, self.pinned = name, True
+        self.state = replace(self.state, selected=name, pinned=True)
         if name is None:
             s = load_settings()
             source, save = learning.start_choice(s["train_copy"])
@@ -1136,37 +1130,18 @@ class TrainTab(tk.Frame):
         if self.vars["train_save"].get() not in saves:
             self.vars["train_save"].set(saves[0] if saves else "")
 
-    def _hours(self) -> float | None:
-        try:
-            return float(self.vars["train_hours"].get())
-        except (tk.TclError, ValueError):
-            return None
+    def _form(self) -> dict:
+        """The fields' values by settings key; None for a number field that holds no number."""
+        form = {}
+        for key, var in self.vars.items():
+            try:
+                form[key] = var.get()
+            except tk.TclError:
+                form[key] = None
+        return form
 
     def _settings(self) -> dict:
-        settings = {}
-        for field, o in BY_FIELD.items():
-            if field == "train_copy":
-                continue
-            try:
-                value = self.vars[field].get()
-            except tk.TclError:
-                raise ValueError(f"{o.title.capitalize()} must be a number.")
-            settings[field] = value.strip() if isinstance(value, str) else type(o.new)(value)
-        name = settings["train_run"]
-        if not learning.valid_run_name(name):
-            raise ValueError("Name the run with letters, digits, - _ and . only.")
-        if learning.run_taken(name) or name in self.playing:
-            raise ValueError(f"{name} already exists. Pick it in the list to resume it, or use another name.")
-        source, save = self.vars["train_source"].get(), self.vars["train_save"].get()
-        if source not in learning.start_sources() or save not in learning.start_saves(source):
-            raise ValueError("Pick what the run starts from.")
-        settings["train_copy"] = learning.start_arg(source, save)
-        problem = train_options.problem(settings)
-        if problem:
-            raise ValueError(problem)
-        if settings["train_device"] == "GPU" and not Path(learning.GPU_PYTHONW).exists():
-            raise ValueError("GPU runs need .venv-gpu (docs/installation.md).")
-        return settings
+        return train_view.new_run_settings(self._form(), self.playing, TRAIN_DISK)
 
     def start(self) -> None:
         if self.selected is not None:
@@ -1183,23 +1158,19 @@ class TrainTab(tk.Frame):
         self._launched(jobs.learning_run(run).spawn(learning.train_command(settings)), run)
 
     def resume(self) -> None:
-        name, hours = self.selected, self._hours()
-        if (name is None or name in self.playing or hours is None or not learning.resumable(name, hours)
-                or self.phase == "outside"):
+        if not self.view.can_resume or not self.panel._others_ok("learning run"):
             return
-        if not self.panel._others_ok("learning run"):
-            return
-        state = learning.run_state(name)
-        cmd = learning.resume_command(state["args"], hours)
+        name = self.selected
+        cmd = learning.resume_command(learning.run_state(name)["args"], float(self.vars["train_hours"].get()))
         self._launched(jobs.learning_run(name).spawn(cmd, append=True), name)
 
     def _launched(self, proc: subprocess.Popen, run: str) -> None:
         self.launch = jobs.Launch(jobs.learning_run(run), proc)
-        self.selected, self.pinned = run, True
+        self.state = replace(self.state, selected=run, pinned=True)
         self.refresh()
 
     def stop(self) -> None:
-        if self.phase != "running":
+        if not self.view.can_stop:
             return
         if not messagebox.askyesno("JackPotts", f"Stop {self.selected} after this update? "
                                    "It saves, and Resume carries it on.", parent=self.panel.root):
@@ -1216,153 +1187,31 @@ class TrainTab(tk.Frame):
             run = self.launch.job.name
             statuses[run] = {**statuses.get(run, {}), "run": run, **self.launch.shown()}
         self.rows = learning.list_runs(statuses)
-        by_name = {r["run"]: r for r in self.rows}
-        playing = {r["run"] for r in self.rows if r["phase"] in jobs.LIVE}
-        self._notify(playing, by_name)
-        self.playing = playing
-
-        if not self.pinned or (self.selected is not None and self.selected not in by_name):
-            current = by_name.get(self.selected)
-            if current is None or current["phase"] not in jobs.LIVE:
-                self.selected = next(iter(playing), None) if playing else (
-                    self.selected if current else (self.rows[0]["run"] if self.rows else None))
-        self.row = by_name.get(self.selected) if self.selected is not None else None
-        self.phase = self.row["phase"] if self.row else "idle"
-        self.runs.update_rows(self.rows, self.selected)
-        self._fill_head()
-        self._fill_cards()
+        self._redraw()
         if self.winfo_ismapped():
             self._fill_charts()
 
-    def _notify(self, playing: set[str], by_name: dict) -> None:
-        """Once per run that stops playing: finished, stopped or failed."""
-        for name in self.playing - playing:
-            row = by_name.get(name)
-            if row is None:
-                continue
-            body = row.get("error") if row["phase"] == "failed" else learning.training_summary(row)
-            self.panel.tray.notify(f"Learning run {name} {row['phase']}", body or row["phase"])
-
-    def _fill_head(self) -> None:
-        row, phase = self.row, self.phase
-        new = self.selected is None
-        active = phase in jobs.LIVE or phase == "outside"
-        # A run this window just launched has no settings to show until its first status.
-        if not new and row is not None and (row.get("copy") or phase != "starting"):
-            source, save = learning.start_choice(row.get("copy") or "")
-            shown = [("train_run", row["run"]), ("train_source", source), ("train_save", save),
-                     ("train_beta", row.get("beta") or 0)]
-            shown += [(o.field, row[o.label]) for o in OPTIONS
-                      if o.label and o.field and row.get(o.label) is not None]
-            # Hours follow the run while it plays; on a run that has stopped they are the
-            # new total Resume gives it, so a refresh leaves what was typed.
-            if active or self.shown_run != row["run"]:
-                shown.append(("train_hours", row.get("hours total") or 0))
-            for key, value in shown:
-                if str(self.vars[key].get()) != str(value):
-                    self.vars[key].set(value)
-            self.shown_run = row["run"]
-        else:
-            self.shown_run = None
-        method = self.vars["train_method"].get()
-        for w, o in self.inputs:
-            own = o is None or o.method in (None, method)
-            on = (new and own) or (o is not None and o.key == "hours" and not active)
-            w.state(["!disabled"] if on else ["disabled"])
-        name = self.vars["train_run"].get().strip()
-        can_start = (new and learning.valid_run_name(name) and not learning.run_taken(name)
-                     and name not in self.playing)
-        hours = self._hours()
-        can_resume = (not new and phase in ("stopped", "failed", "finished") and self.selected not in self.playing
-                      and hours is not None and learning.resumable(self.selected, hours))
-        for btn, on in ((self.start_btn, can_start), (self.resume_btn, can_resume),
-                        (self.stop_btn, phase == "running")):
+    def _redraw(self) -> None:
+        form = self._form()
+        view = train_view.show(self.rows, self.state, form, TRAIN_DISK)
+        self.view, self.state = view, view.state
+        for title, body in view.ended:
+            self.panel.tray.notify(title, body)
+        self.runs.update_rows(self.rows, self.selected)
+        for key, value in view.fields.items():
+            if str(form[key]) != str(value):
+                self.vars[key].set(value)
+        for widget, key in self.inputs:
+            widget.state(["!disabled"] if key in view.enabled else ["disabled"])
+        for btn, on in ((self.start_btn, view.can_start), (self.resume_btn, view.can_resume),
+                        (self.stop_btn, view.can_stop)):
             btn.state(["!disabled"] if on else ["disabled"])
-        self.dot.configure(fg=JOB_COLOURS.get(phase, MUTED) if not new else GOLD)
-        self.state_text.set("New run" if new else f"{phase.capitalize()}  ·  {row['run']}")
-        self.note.set(self._note(name, can_resume))
-
-    def _note(self, name: str, can_resume: bool) -> str:
-        row, phase = self.row or {}, self.phase
-        if self.selected is None:
-            if name and learning.run_taken(name):
-                return f"{name} already exists: pick it in the list to see or resume it."
-            return "Name the run, pick where it starts, then Start."
-        if phase == "starting" or row.get("doing") == "starting":
-            return "Loading the model…"
-        if phase == "running":
-            doing = {"evaluating": "Evaluating", "checking": "Checking against the start, seed by seed"}.get(
-                row.get("doing"), "Playing and learning")
-            return f"{doing}  ·  from {row.get('copy') or '?'}"
-        if phase == "stopping":
-            return "Stopping after this update; it saves first."
-        if phase == "failed":
-            return (row.get("error") or "Failed.") + ("  Resume carries it on." if can_resume else "")
-        if phase == "outside":
-            return "Its log changed in the last 10 minutes: it may still be playing from a terminal."
-        if phase == "stopped":
-            return (f"Stopped at update {row.get('update', 0)}. Resume carries it on." if can_resume
-                    else "Stopped before its first update.")
-        text = f"Played its {row.get('hours total') or 0:g} h over {row.get('update', 0)} updates."
-        check = row.get("check")
-        if check:
-            text += f"  Check at update {check['update']}: {describe(check)}."
-        text += ("  Resume carries it on to the new hours." if can_resume
-                 else "  Raise HOURS to carry it on with Resume.")
-        return text
-
-    def _vs_start_tip(self) -> str:
-        c = (self.row or {}).get("vs start")
-        if not c:
-            return "Against the start once the run has a second evaluation"
-        return f"Update {c['update']} against update 0 (the start): {describe(c)}"
-
-    def _endless_tip(self) -> str:
-        c = (self.row or {}).get("check") or {}
-        if "endless ante" not in c:
-            return ("The final check plays won games on into endless mode: the mean ante they "
-                    "end on / the furthest any got")
-        furthest = (f"; furthest ante {c['endless max']}, the start's {c['base endless max']}"
-                    if "endless max" in c else "")
-        return (f"Check at update {c['update']}: won games ended on ante {c['endless ante']:.2f}, "
-                f"the start's on {c['base endless ante']:.2f}; {c['endless gain']:+.2f} "
-                f"± {c['endless gain +/-']:.2f} on the {c['both won']:,} seeds both won{furthest}")
-
-    def _fill_cards(self) -> None:
-        row, shown = self.row or {}, {}
-        if self.row is not None and self.phase != "starting":
-            shown = {"update": f"{row.get('update', 0):,}", "games": f"{row.get('games', 0):,}"}
-            shown["hours"] = f"{row.get('hours', 0):.2f}"
-            for key, fmt in (("points per game", _num(2)), ("agreement", _pct), ("drift", _num(4))):
-                if row.get(key) is not None:
-                    shown[key] = fmt(row[key])
-            ev = row.get("eval")
-            if ev:
-                shown["eval"], shown["ante"] = _pct(ev["win rate"]), f"{ev['mean final ante']:.2f}"
-        check = (row.get("check") or {}) if shown else {}
-        if "endless ante" in check:
-            furthest = check.get("endless max")
-            shown["endless"] = f"{check['endless ante']:.2f}" + (f"/{furthest}" if furthest else "")
-        _fill_cards(self.card_vals, self.card_labels, shown)
-        total = row.get("hours total") if shown else None
-        self.card_notes["hours"].configure(text=f"of {total:g}" if total else "", fg=MUTED)
-        note = self.card_notes["endless"]
-        if "endless" in shown:
-            note.configure(text=f"{check['endless gain']:+.2f} vs start",
-                           fg=_gain_colour(check["endless gain"], check["endless gain +/-"]))
-        else:
-            note.configure(text="")
-        vs = row.get("vs start") if "eval" in shown else None
-        if vs and vs["update"] != (row.get("eval") or {}).get("update"):
-            vs = None
-        for key, gain, se, text in (
-                ("eval", "win gain", "win gain +/-", lambda g: f"{g * 100:+.1f} vs u0"),
-                ("ante", "ante gain", "ante gain +/-", lambda g: f"{g:+.2f} vs u0")):
-            note = self.card_notes[key]
-            if vs:
-                note.configure(text=text(vs[gain]), fg=_gain_colour(vs[gain], vs[se]))
-            else:
-                note.configure(text="")
+        self.dot.configure(fg=GOLD if view.new else JOB_COLOURS.get(view.phase, MUTED))
+        self.state_text.set(view.title)
+        self.note.set(view.note)
+        _fill_cards(self.card_vals, self.card_labels, view.cards)
+        for key, (text, tone) in view.card_notes.items():
+            self.card_notes[key].configure(text=text, **({"fg": TONE_COLOURS[tone]} if tone else {}))
 
     def _fill_charts(self) -> None:
         data = self.history.of(self.selected) if self.selected else {"update": [], "points per game": [],
@@ -1375,13 +1224,8 @@ class TrainTab(tk.Frame):
 
     def mini_line(self) -> tuple[str, str]:
         """The compact view's line: (colour, text)."""
-        row = next((r for r in self.rows if r["phase"] in jobs.LIVE), None)
-        if row is None:
-            return DIM, "No learning run playing"
-        text = f"{row['run']}   u{row.get('update', 0)}   {row.get('hours', 0):.2f} / {row.get('hours total') or 0:g} h"
-        if row.get("eval"):
-            text += f"   eval {row['eval']['win rate']:.1%}"
-        return JOB_COLOURS.get(row["phase"], MUTED), text
+        phase, text = train_view.mini(self.rows)
+        return JOB_COLOURS.get(phase, MUTED), text
 
 
 OUTCOME_COLOURS = {"won": GREEN, "lost": MUTED, "divergence": RED, "error": RED, "stuck": YELLOW,
@@ -1813,7 +1657,7 @@ class StreamTab(tk.Frame):
         shown = {"games": f"{games:,}", "wins": f"{wins:,}", "divergences": f"{now.get('divergences', 0):,}",
                  "save": now.get("checkpoint") or "—"}
         if games:
-            shown["rate"] = _pct(wins / games)
+            shown["rate"] = pct(wins / games)
         _fill_cards(self.card_vals, self.card_labels, shown)
         self.recent.update_games(now.get("recent", []))
 

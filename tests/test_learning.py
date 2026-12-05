@@ -147,27 +147,6 @@ def test_each_run_has_its_own_status(rl_files):
     assert {r: s["phase"] for r, s in statuses.items()} == {"a": "running", "b": "stopped"}
 
 
-def _st(phase, updated):
-    return {"phase": phase, "updated": updated}
-
-
-@pytest.mark.parametrize("statuses, current, followed", [
-    ({}, None, None),
-    ({"a": _st("finished", 1), "b": _st("stopped", 2)}, None, "b"),
-    ({"a": _st("running", 1), "b": _st("stopped", 2)}, None, "a"),
-    # A run that plays keeps the panel while a newer one starts elsewhere.
-    ({"a": _st("running", 1), "b": _st("running", 2)}, "a", "a"),
-    ({"a": _st("running", 1), "b": _st("running", 2)}, None, "b"),
-    # Once the followed run ends, the panel moves to one that plays...
-    ({"a": _st("finished", 3), "b": _st("running", 2)}, "a", "b"),
-    # ...and otherwise stays on it.
-    ({"a": _st("finished", 1), "b": _st("stopped", 2)}, "a", "a"),
-    ({"a": _st("finished", 1)}, "gone", "a"),
-])
-def test_follow(statuses, current, followed):
-    assert learning.follow(statuses, current) == followed
-
-
 def test_training_summary_shows_progress_and_the_last_eval():
     status = {"update": 12, "hours": 0.5, "hours total": 1.0, "games": 12288,
               "eval": {"update": 10, "win rate": 0.049, "win rate +/-": 0.007, "mean final ante": 4.02}}

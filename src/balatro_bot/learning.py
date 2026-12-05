@@ -120,22 +120,6 @@ def read_trainings() -> dict[str, dict]:
     return {job.name: status for job in jobs.learning_runs() if (status := job.status()) is not None}
 
 
-def follow(statuses: dict[str, dict], current: str | None) -> str | None:
-    """The run the panel shows: the current one while it plays, else the newest run that
-    plays, else the current one, else the newest."""
-    def newest(runs):
-        return max(runs, key=lambda r: statuses[r].get("updated", 0))
-
-    if current in statuses and statuses[current]["phase"] == "running":
-        return current
-    playing = [r for r, s in statuses.items() if s["phase"] == "running"]
-    if playing:
-        return newest(playing)
-    if current in statuses or not statuses:
-        return current
-    return newest(statuses)
-
-
 def training_summary(status: dict) -> str:
     text = (f"update {status.get('update', 0)}  ·  {status.get('hours', 0):.2f} of "
             f"{status.get('hours total', 0):g} h  ·  {status.get('games', 0):,} games")
