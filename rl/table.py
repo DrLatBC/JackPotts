@@ -28,15 +28,17 @@ from rl.features import View
 from rl.ordering import put_in_order
 from rl.playback import copy_env, env_from_game, env_view, make_env, no_legal_action
 
+from balatro_bot.train_options import old  # noqa: E402  (src is on the path once rl.ordering is imported)
+
 WIN_ANTE = 9
 MAX_STEPS = 3000
 DECK, STAKE = "b_blue", 1
 """What learning by playing plays on unless a run picks its own: Blue deck, White stake."""
 
-WIN_BONUS = 8.0
-ENDLESS_BONUS = 0.0
+WIN_BONUS = old("win_bonus")
+ENDLESS_BONUS = old("endless_bonus")
 """Points per endless ante; 0 ends each run at its win."""
-OVERKILL = 0.0
+OVERKILL = old("overkill")
 OVERKILL_CAP = 24.0
 """The most the log of a blind's score over target counts for (endless scores reach
 infinity)."""

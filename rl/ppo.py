@@ -32,6 +32,9 @@ times how much more likely the playing policy found its move than the copy does
 (log-probabilities). ``beta`` falls linearly to zero over the first ``--fade`` share
 of the run. Everything is written under ``rl/data/ppo/<run>/``.
 
+Every ``train`` option, its default and what the panel passes for it is a row of
+``balatro_bot.train_options``.
+
 ``train`` is a job (``balatro_bot.jobs``, folder ``bot_log/training/<run>/``): it keeps the
 run's status current for the control panel, stops between updates (saved, ready for
 ``--resume``) once a stop is asked, and refuses to start a run another live process is
@@ -55,17 +58,16 @@ import torch
 import torch.nn.functional as F
 
 from rl.branch import BranchPlay, tally
-from rl.evaluate import (DECK_NAMES, STAKE_NAMES, eval_seed, game_setup, model_file, playstyle,
-                         summary)
+from rl.evaluate import eval_seed, game_setup, model_file, playstyle, summary
 from rl.model import VALUE_SCALE, Policy, Prepared, act, on, pick_device, widen_optimizer_state
 from rl.selfplay import SelfPlay, advantages, same_seed_scores
 from rl.parallel import ParallelPlay, ParallelSelfPlay, play_split
-from rl.starts import SIZE, StartPool
-from rl.table import DECK, ENDLESS_BONUS, OVERKILL, STAKE, WIN_BONUS, Reward
+from rl.starts import StartPool
+from rl.table import DECK, STAKE, Reward
 from rl.train import heads, load_model, save_model
 
 from balatro_bot.eval_compare import compare, describe  # noqa: E402  (src is on the path once rl is imported)
-from balatro_bot import jobs  # noqa: E402
+from balatro_bot import jobs, train_options  # noqa: E402
 from balatro_bot.jobs import write_json  # noqa: E402
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -316,15 +318,7 @@ def train(args) -> int:
     rng = np.random.default_rng(args.seed + state["updates"])
     eval_seeds = [(eval_seed(i), deck, stake) for i in range(1, args.eval_games + 1)]
     report(status, phase="running", copy=meta["copy"], beta=state["beta"], doing="playing",
-           method="BRANCHES" if args.branch_rate else "SAME SEED", deck=args.deck, stake=args.stake,
-           decisions=args.decisions_per_step if args.branch_rate else None,
-           **{"win bonus": args.win_bonus, "endless bonus": args.endless_bonus,
-              "overkill": args.overkill, "overkill by ante": args.overkill_by_ante,
-              "games per step": None if args.branch_rate else args.games_per_step,
-              "device": args.device.upper(),
-              "workers": args.workers,
-              **({"start share": args.start_share, "start pool": args.start_pool}
-                 if args.branch_rate else {})}, **progress(state, args), **last_numbers(log_path),
+           **train_options.run_settings(vars(args)), **progress(state, args), **last_numbers(log_path),
            **last_eval(out))
     if not args.resume and args.eval_every:
         save_model(out / "latest.pt", model, model.config, {**meta, "updates": 0})
@@ -619,77 +613,14 @@ def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("fit-value", "train"):
-        p = sub.add_parser(name)
-        p.add_argument("--run", required=True)
-        p.add_argument("--slots", type=int, default=64, help="games side by side")
-        p.add_argument("--ticks", type=int, default=256, help="steps per game per rollout")
-        p.add_argument("--seed", type=int, default=0)
-        p.add_argument("--threads", type=int, default=4)
-        p.add_argument("--normal-priority", action="store_true")
-    fv = sub.choices["fit-value"]
+    fv = sub.add_parser("fit-value")
+    train_options.add_to(fv, fit_value=True)
     fv.add_argument("--start", required=True, help="the copy: rl/data/models/<start>.pt")
     fv.add_argument("--games", type=int, default=3000)
     fv.add_argument("--fit-steps", type=int, default=4000)
-    tr = sub.choices["train"]
-    tr.add_argument("--hours", type=float, required=True)
-    tr.add_argument("--start", default="", help="the copy, when there is no fitted start.pt")
-    tr.add_argument("--plays", type=int, default=4,
-                    help="plays of each seed, scored against each other (1: judge moves by the value)")
-    tr.add_argument("--seeds", type=int, default=32, help="seeds per update when --plays > 1")
-    tr.add_argument("--games-per-step", type=int, default=0,
-                    help="with --plays > 1: games behind each single optimiser step, its size set "
-                         "by --target-change (0: PPO passes over --seeds x --plays games)")
-    tr.add_argument("--target-change", type=float, default=0.005,
-                    help="how far one step may move the policy on its batch (KL estimate)")
-    tr.add_argument("--change-sample", type=int, default=4096,
-                    help="stored moves the change is measured on")
-    tr.add_argument("--branch-rate", type=float, default=0.0,
-                    help="judge moves by branches (rl.branch): the share of main-line steps a "
-                         "drawn move is tried at (0: same-seed or value training)")
-    tr.add_argument("--decisions-per-step", type=int, default=2000,
-                    help="with --branch-rate: untied decisions behind each optimiser step")
-    tr.add_argument("--workers", type=int, default=1,
-                    help="processes play is split over, for branch runs and same-seed runs "
-                         "(1: in this one)")
-    tr.add_argument("--worker-threads", type=int, default=2, help="torch threads per play worker")
-    tr.add_argument("--device", default="cpu", choices=("cpu", "gpu"),
-                    help="where the network plays and learns (gpu: run from .venv-gpu; branch "
-                         "runs' play workers stay on the CPU)")
-    tr.add_argument("--draws", type=int, default=4,
-                    help="with --branch-rate: draws per tried step looking for another move")
-    tr.add_argument("--deck", default="BLUE", choices=DECK_NAMES, type=str.upper)
-    tr.add_argument("--stake", default="WHITE", choices=STAKE_NAMES, type=str.upper)
-    tr.add_argument("--win-bonus", type=float, default=WIN_BONUS,
-                    help="points a win adds on top of one per boss beaten")
-    tr.add_argument("--endless-bonus", type=float, default=ENDLESS_BONUS,
-                    help="points per endless ante, a third per blind (0: games end at the win)")
-    tr.add_argument("--overkill", type=float, default=OVERKILL,
-                    help="points per natural log of a beaten blind's score over target")
-    tr.add_argument("--overkill-by-ante", action="store_true",
-                    help="weight the overkill points by the blind's ante over 8")
-    tr.add_argument("--start-share", type=float, default=0.0,
-                    help="with --branch-rate: share of new games started from the big-starts pool "
-                         "(rl.starts; 0: off)")
-    tr.add_argument("--start-pool", type=int, default=SIZE,
-                    help="with --start-share: the big-starts pool's size")
+    tr = sub.add_parser("train")
+    train_options.add_to(tr)
     tr.add_argument("--resume", action="store_true")
-    tr.add_argument("--beta", type=float, default=0.1, help="starting drift penalty")
-    tr.add_argument("--fade", type=float, default=0.5,
-                    help="share of the run over which beta falls to 0 (0: beta held)")
-    tr.add_argument("--passes", type=int, default=4)
-    tr.add_argument("--batch", type=int, default=512)
-    tr.add_argument("--lr", type=float, default=1e-4)
-    tr.add_argument("--clip", type=float, default=0.2)
-    tr.add_argument("--lam", type=float, default=0.95)
-    tr.add_argument("--value-coef", type=float, default=0.5)
-    tr.add_argument("--entropy-coef", type=float, default=0.0)
-    tr.add_argument("--max-grad", type=float, default=0.5)
-    tr.add_argument("--eval-every", type=float, default=2.0, help="hours between evaluations (0: end only)")
-    tr.add_argument("--eval-games", type=int, default=1000)
-    tr.add_argument("--final-check", type=int, default=0,
-                    help="at the end, the finished policy and its start on this many evaluation "
-                         "seeds, seed by seed (0: none)")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     if not args.normal_priority:

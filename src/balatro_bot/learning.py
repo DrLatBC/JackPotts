@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from balatro_bot import jobs
+from balatro_bot import jobs, train_options
 from balatro_bot.eval_compare import compare
 from balatro_bot.jobs import read_json
 from balatro_bot.config import REPO, venv_python
@@ -21,26 +21,6 @@ RL_PYTHONW = venv_python("rl", windowless=True)
 # A GPU run needs the ROCm build of torch, which lives in its own environment.
 GPU_PYTHONW = venv_python("gpu", windowless=True)
 RL_DATA = REPO / "rl" / "data"
-# The train flags the panel doesn't show: every run's, then each method's own.
-TRAIN_FIXED = ["--fade", "0", "--eval-every", "0.5", "--eval-games", "1000", "--final-check", "5000",
-               "--threads", "4"]
-METHOD_FIXED = {
-    "SAME SEED": ["--plays", "4", "--worker-threads", "1", "--seeds", "32"],
-    "BRANCHES": ["--branch-rate", "0.05"],
-}
-METHODS = list(METHOD_FIXED)
-# A GPU spends a fixed cost per round of play, so a same-seed run plays 4x as many games at
-# once there. --seeds only sets how many play side by side, not what each update holds.
-GPU_SEEDS = 128
-DECISIONS = 2000
-GAMES = 1024
-CHANGE = 0.005
-ENDLESS = 0.0
-OVERKILL = 0.0
-STARTS = 0.0
-POOL = 200
-WORKERS = 1
-DEVICES = ["CPU", "GPU"]
 TRAIN_ACTIVE = jobs.LIVE
 RUN_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 # A run with no status file whose log changed this recently may still be playing from
@@ -122,29 +102,9 @@ def start_choice(start: str) -> tuple[str, str]:
 
 
 def train_command(settings: dict) -> list[str]:
-    """A new run: the panel's fields, then the fixed flags of every run and of its method.
-    Decisions per step and big starts are a branch run's own fields, games per step a
-    same-seed run's; the change limit, overkill and play workers are every run's."""
-    method = settings["train_method"]
-    branch = (["--decisions-per-step", str(settings.get("train_decisions", DECISIONS)),
-               "--start-share", str(settings.get("train_starts", STARTS)),
-               "--start-pool", str(settings.get("train_pool", POOL))]
-              if method == "BRANCHES" else
-              ["--games-per-step", str(settings.get("train_games", GAMES))])
-    branch += ["--workers", str(settings.get("train_workers", WORKERS))]
-    device = settings.get("train_device", "CPU").lower()
-    fixed = METHOD_FIXED[method]
-    if device == "gpu" and method == "SAME SEED":
-        fixed = [*fixed[:-1], str(GPU_SEEDS)]
-    return [python_for(device), "-m", "rl.ppo", "train", "--run", settings["train_run"],
-            "--start", settings["train_copy"], "--hours", str(settings["train_hours"]),
-            "--beta", str(settings["train_beta"]),
-            "--target-change", str(settings.get("train_change", CHANGE)), "--win-bonus", str(settings["train_bonus"]),
-            "--endless-bonus", str(settings.get("train_endless", ENDLESS)),
-            "--overkill", str(settings.get("train_overkill", OVERKILL)),
-            *(["--overkill-by-ante"] if settings.get("train_overkill_by_ante") else []),
-            "--deck", settings["train_deck"], "--stake", settings["train_stake"],
-            "--device", device, *TRAIN_FIXED, *fixed, *branch]
+    """A new run from the panel's settings (``train_options.new_run_flags``)."""
+    return [python_for(settings.get("train_device", "CPU").lower()), "-m", "rl.ppo", "train",
+            *train_options.new_run_flags(settings)]
 
 
 def python_for(device: str) -> str:
@@ -152,55 +112,11 @@ def python_for(device: str) -> str:
     return str(GPU_PYTHONW if device == "gpu" else RL_PYTHONW)
 
 
-def _fixed_args() -> dict:
-    """The fixed flags a run from an older panel may lack. Runs from before the method
-    choice were all same-seed runs, so those flags fill in; a branch run saved all of its
-    own."""
-    fixed = TRAIN_FIXED + METHOD_FIXED["SAME SEED"] + ["--games-per-step", str(GAMES)]
-    return {flag[2:].replace("-", "_"): value for flag, value in zip(fixed[::2], fixed[1::2])}
-
-
-def run_settings(args: dict) -> dict:
-    """A run's method, deck, stake, win and endless bonuses, overkill (and whether it is
-    weighted by ante), change limit, (a same-seed run's) games per step, (a branch
-    run's) decisions per step and big starts, its play workers and the device it learns on,
-    from the args its state.json saved; a run from before those options played same-seed on
-    Blue/White with bonus 8 in one process on the CPU and stopped at its win."""
-    branch = bool(args.get("branch_rate"))
-    return {"method": "BRANCHES" if branch else "SAME SEED",
-            "deck": args.get("deck", "BLUE"), "stake": args.get("stake", "WHITE"),
-            "win bonus": args.get("win_bonus", 8.0), "endless bonus": args.get("endless_bonus", ENDLESS), "change": args.get("target_change", CHANGE),
-            "overkill": args.get("overkill", OVERKILL),
-            "overkill by ante": args.get("overkill_by_ante", False),
-            "decisions": args.get("decisions_per_step", DECISIONS) if branch else None,
-            "games per step": None if branch else args.get("games_per_step", GAMES),
-            "start share": args.get("start_share", STARTS) if branch else None,
-            "start pool": args.get("start_pool", POOL) if branch else None,
-            "workers": args.get("workers", WORKERS),
-            "device": args.get("device", "cpu").upper()}
-
-
 def resume_command(saved_args: dict, hours: float | None = None) -> list[str]:
-    """The run's own train command, rebuilt from the args its state.json saved, plus --resume.
-
-    train reads every setting from its command line again on --resume; only progress
-    comes from state.json, so the original flags have to be passed back. ``hours`` is a
-    new total for the run. A fixed flag the run was started without (a run from an
-    older panel, or from a terminal) is added at the panel's value.
-    """
-    args = {**_fixed_args(), **saved_args}
-    if hours is not None:
-        args["hours"] = hours
-    cmd = [python_for(args.get("device", "cpu")), "-m", "rl.ppo", "train"]
-    for key, value in args.items():
-        if key in ("cmd", "resume"):
-            continue
-        flag = "--" + key.replace("_", "-")
-        if isinstance(value, bool):
-            cmd += [flag] if value else []
-        else:
-            cmd += [flag, str(value)]
-    return cmd + ["--resume"]
+    """The run's own train command from the args its state.json saved, plus --resume;
+    ``hours`` is a new total for the run (``train_options.resume_flags``)."""
+    return [python_for(saved_args.get("device", "cpu")), "-m", "rl.ppo", "train",
+            *train_options.resume_flags(saved_args, hours), "--resume"]
 
 
 def read_trainings() -> dict[str, dict]:
@@ -322,7 +238,7 @@ def run_overview(name: str, status: dict | None, now: float | None = None) -> di
     activity = max((p.stat().st_mtime for p in (log, state_path) if p.exists()), default=0.0)
     row = {
         "run": name, "copy": args.get("start") or None, "beta": state.get("beta"),
-        **(run_settings(args) if args else {}),
+        **(train_options.run_settings(args) if args else {}),
         "update": state.get("updates", line.get("update", 0)),
         "hours": state.get("seconds", 0.0) / 3600, "hours total": args.get("hours"),
         "games": state.get("games", line.get("games", 0)),

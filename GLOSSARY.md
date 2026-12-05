@@ -142,6 +142,10 @@ _Avoid_: Task, process (in conversation)
 One training of a model from a start, played for a set number of hours.
 _Avoid_: Run (alone), training session
 
+**Train option**:
+One setting of a learning run (`rl.ppo train`'s flags), with two defaults: the old value a run that never set it plays with, and the new value the panel starts a new run at.
+_Avoid_: Run setting (that is how a run's chosen options are shown), parameter
+
 **Stream**:
 A model playing the visible game, move for move, for viewers.
 _Avoid_: Live run

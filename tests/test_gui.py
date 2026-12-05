@@ -321,6 +321,56 @@ def test_saving_batch_settings_keeps_the_training_fields(settings_file):
     assert (saved["instances"], saved["train_run"], saved["train_beta"]) == (3, "r7", 0.03)
 
 
+@pytest.fixture
+def train_tab(settings_file, tmp_path, monkeypatch):
+    """A Train tab in a hidden window, over a throwaway rl/data holding the copy b187."""
+    import tkinter as tk
+    from types import SimpleNamespace
+
+    from balatro_bot import learning
+
+    monkeypatch.setattr(learning, "RL_DATA", tmp_path / "rl")
+    monkeypatch.setattr(jobs, "ROOT", tmp_path / "log")
+    (tmp_path / "rl" / "models").mkdir(parents=True)
+    (tmp_path / "rl" / "models" / "b187.pt").write_text("")
+    root = tk.Tk()
+    root.withdraw()
+    tab = gui.TrainTab(root, SimpleNamespace(_tip=lambda w, t: None, root=root, tooltip=gui.Tooltip(root)))
+    yield tab
+    root.destroy()
+
+
+def test_the_train_tab_has_a_field_per_panel_option_enabled_by_method(train_tab):
+    from balatro_bot.train_options import BY_FIELD
+
+    assert set(train_tab.vars) == set(BY_FIELD) - {"train_copy"} | {"train_source", "train_save"}
+    enabled = {}
+    for method in ("BRANCHES", "SAME SEED"):
+        train_tab.vars["train_method"].set(method)
+        train_tab._fill_head()
+        enabled[method] = {o.key for w, o in train_tab.inputs if o and "disabled" not in w.state()}
+    assert {"decisions_per_step", "start_share", "start_pool"} <= enabled["BRANCHES"] - enabled["SAME SEED"]
+    assert enabled["SAME SEED"] - enabled["BRANCHES"] == {"games_per_step"}
+
+
+def test_the_train_tab_reads_its_fields_into_a_new_runs_settings(train_tab):
+    from balatro_bot import learning
+
+    train_tab.vars["train_run"].set(" r9 ")
+    train_tab.vars["train_games"].set(2048)
+    settings = train_tab._settings()
+    assert (settings["train_run"], settings["train_copy"], settings["train_games"]) == ("r9", "b187", 2048)
+    assert settings["train_overkill"] == 0.01 and settings["train_overkill_by_ante"] is False
+    cmd = learning.train_command(settings)
+    assert cmd[cmd.index("--run") + 1] == "r9" and cmd[cmd.index("--start") + 1] == "b187"
+    train_tab.vars["train_games"].set(6)
+    with pytest.raises(ValueError, match="multiple of 4"):
+        train_tab._settings()
+    train_tab.vars["train_games"].set("lots")
+    with pytest.raises(ValueError, match="Games must be a number"):
+        train_tab._settings()
+
+
 def test_batch_active_sees_a_terminal_batch(monkeypatch):
     monkeypatch.setattr(gui, "read_status", lambda: None)
     monkeypatch.setattr(gui, "ports_in_use", lambda: True)

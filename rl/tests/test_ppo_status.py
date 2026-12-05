@@ -123,6 +123,28 @@ def _main(monkeypatch, *argv):
     return str(e.value.code)
 
 
+def test_ppo_reads_every_train_option_from_the_options_table(monkeypatch):
+    from balatro_bot import train_options
+
+    seen = []
+    monkeypatch.setattr(ppo, "train", lambda args: seen.append(vars(args)) or 0)
+    flags = train_options.new_run_flags({**train_options.panel_defaults(), "train_run": "r", "train_copy": "b187"})
+    monkeypatch.setattr("sys.argv", ["ppo", "train", "--normal-priority", *flags])
+    ppo.main()
+    keys = {o.key for o in train_options.OPTIONS if o.flag}
+    assert set(seen[0]) == keys | {"cmd", "resume"}
+    assert seen[0]["decisions_per_step"] == 2000 and seen[0]["branch_rate"] == 0.05
+
+
+def test_the_options_names_and_sizes_are_jackdaws_and_the_pools():
+    from balatro_bot import train_options
+    from rl.evaluate import DECK_NAMES, STAKE_NAMES
+    from rl.starts import SIZE
+
+    assert train_options.DECKS == DECK_NAMES and train_options.STAKES == STAKE_NAMES
+    assert train_options.old("start_pool") == SIZE
+
+
 def test_main_refusing_a_taken_name_leaves_its_status(files, monkeypatch):
     (ppo.PPO / "taken").mkdir(parents=True)
     (ppo.PPO / "taken" / "log.jsonl").write_text("{}\n")

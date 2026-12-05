@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from balatro_bot import jobs, learning
+from balatro_bot import jobs, learning, train_options
 
 SETTINGS = {"train_run": "r1", "train_copy": "b187", "train_hours": 1.0, "train_beta": 0.1,
             "train_method": "SAME SEED", "train_bonus": 8.0, "train_deck": "BLUE", "train_stake": "WHITE"}
@@ -39,160 +39,28 @@ def _saved_run(root, name, *, seconds, hours, log=True, latest=True):
     return run
 
 
-def test_train_command_passes_the_fields_and_the_fixed_flags():
-    settings = {**SETTINGS, "train_run": "r1", "train_copy": "b187", "train_hours": 2.5, "train_beta": 0.03}
-    cmd = learning.train_command(settings)
+def test_train_command_runs_ppo_train_with_the_options_flags():
+    cmd = learning.train_command(SETTINGS)
     assert cmd[0].endswith("pythonw.exe") and ".venv-rl" in cmd[0]
-    assert cmd[1:26] == ["-m", "rl.ppo", "train", "--run", "r1", "--start", "b187",
-                         "--hours", "2.5", "--beta", "0.03", "--target-change", "0.005", "--win-bonus", "8.0",
-                         "--endless-bonus", "0.0", "--overkill", "0.0", "--deck", "BLUE", "--stake", "WHITE",
-                         "--device", "cpu"]
-    assert cmd[26:] == learning.TRAIN_FIXED + learning.METHOD_FIXED["SAME SEED"] + [
-        "--games-per-step", "1024", "--workers", "1"]
-    assert "--start-share" not in cmd
-    assert "--games-per-step" in cmd and cmd[cmd.index("--fade") + 1] == "0"
-    assert "--branch-rate" not in cmd
-
-
-def test_a_branch_run_gets_the_branch_flags_and_its_deck_stake_and_bonus():
-    cmd = learning.train_command({**SETTINGS, "train_method": "BRANCHES", "train_bonus": 16.0,
-                                  "train_deck": "RED", "train_stake": "BLACK"})
-    flags = dict(zip(cmd[4::2], cmd[5::2]))
-    assert flags["--branch-rate"] == "0.05" and flags["--decisions-per-step"] == "2000"
-    assert flags["--fade"] == "0"
-    assert (flags["--win-bonus"], flags["--deck"], flags["--stake"]) == ("16.0", "RED", "BLACK")
-    assert "--plays" not in cmd and "--games-per-step" not in cmd
-
-
-def test_a_branch_run_takes_its_decisions_per_step_from_the_panel():
-    cmd = learning.train_command({**SETTINGS, "train_method": "BRANCHES", "train_decisions": 6000})
-    assert cmd[cmd.index("--decisions-per-step") + 1] == "6000"
-    assert cmd.count("--decisions-per-step") == 1
-    same_seed = learning.train_command({**SETTINGS, "train_decisions": 6000})
-    assert "--decisions-per-step" not in same_seed
-
-
-def test_a_branch_run_takes_overkill_and_big_starts_from_the_panel():
-    cmd = learning.train_command({**SETTINGS, "train_method": "BRANCHES", "train_overkill": 0.01,
-                                  "train_starts": 0.25, "train_pool": 300})
-    flags = dict(zip(cmd[4::2], cmd[5::2]))
-    assert (flags["--overkill"], flags["--start-share"], flags["--start-pool"]) == ("0.01", "0.25", "300")
-    old = dict(zip(*(lambda c: (c[4::2], c[5::2]))(learning.train_command({**SETTINGS, "train_method": "BRANCHES"}))))
-    assert (old["--overkill"], old["--start-share"], old["--start-pool"]) == ("0.0", "0.0", "200")
-
-
-def test_overkill_by_ante_is_a_flag_from_the_panel_and_kept_on_resume():
-    cmd = learning.train_command({**SETTINGS, "train_overkill": 0.2, "train_overkill_by_ante": True})
-    assert cmd[cmd.index("--overkill") + 1] == "0.2" and "--overkill-by-ante" in cmd
-    assert "--overkill-by-ante" not in learning.train_command(SETTINGS)
-    assert "--overkill-by-ante" in learning.resume_command({"run": "r", "overkill_by_ante": True})
-    assert learning.run_settings({"overkill_by_ante": True})["overkill by ante"] is True
-
-
-def test_a_same_seed_run_takes_its_games_per_step_from_the_panel():
-    cmd = learning.train_command({**SETTINGS, "train_games": 2048})
-    assert cmd[cmd.index("--games-per-step") + 1] == "2048"
-    assert cmd.count("--games-per-step") == 1
-    assert "--games-per-step" not in learning.train_command({**SETTINGS, "train_method": "BRANCHES",
-                                                            "train_games": 2048})
-    assert learning.run_settings({"plays": 4, "games_per_step": 2048})["games per step"] == 2048
-    back = learning.resume_command({"run": "r", "plays": 4, "games_per_step": 2048})
-    assert back[back.index("--games-per-step") + 1] == "2048"
-
-
-def test_every_run_takes_its_play_workers_from_the_panel():
-    for method in learning.METHODS:
-        cmd = learning.train_command({**SETTINGS, "train_method": method, "train_workers": 4})
-        assert cmd[cmd.index("--workers") + 1] == "4" and cmd.count("--workers") == 1
-    assert learning.run_settings({"branch_rate": 0.05, "workers": 4})["workers"] == 4
-    assert learning.run_settings({"plays": 4, "workers": 8})["workers"] == 8
-
-
-def test_a_runs_settings_come_from_its_saved_args_with_the_old_defaults():
-    got = learning.run_settings({"branch_rate": 0.05, "deck": "RED", "stake": "GOLD", "win_bonus": 16.0,
-                                 "decisions_per_step": 6000})
-    assert got == {"method": "BRANCHES", "deck": "RED", "stake": "GOLD", "win bonus": 16.0, "decisions": 6000,
-                   "games per step": None,
-                   "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "overkill by ante": False, "start share": 0.0,
-                   "start pool": 200, "workers": 1, "device": "CPU"}
-    got = learning.run_settings({"branch_rate": 0.05})
-    assert got["decisions"] == 2000
-    got = learning.run_settings({"plays": 4, "branch_rate": 0.0})
-    assert got == {"method": "SAME SEED", "deck": "BLUE", "stake": "WHITE", "win bonus": 8.0, "decisions": None,
-                   "games per step": 1024,
-                   "change": 0.005, "endless bonus": 0.0, "overkill": 0.0, "overkill by ante": False, "start share": None,
-                   "start pool": None, "workers": 1, "device": "CPU"}
-    got = learning.run_settings({"branch_rate": 0.05, "overkill": 0.01, "start_share": 0.25, "start_pool": 300})
-    assert (got["overkill"], got["start share"], got["start pool"]) == (0.01, 0.25, 300)
-    assert learning.run_settings({"target_change": 0.01})["change"] == 0.01
-    assert learning.run_settings({"endless_bonus": 4.0})["endless bonus"] == 4.0
-    cmd = learning.train_command({**SETTINGS, "train_endless": 4.0})
-    assert cmd[cmd.index("--endless-bonus") + 1] == "4.0"
+    assert cmd[1:4] == ["-m", "rl.ppo", "train"]
+    assert cmd[4:] == train_options.new_run_flags(SETTINGS)
 
 
 def test_a_gpu_run_launches_from_the_gpu_environment_and_resumes_there():
     cmd = learning.train_command({**SETTINGS, "train_device": "GPU"})
     assert ".venv-gpu" in cmd[0] and cmd[cmd.index("--device") + 1] == "gpu"
-    assert cmd[cmd.index("--seeds") + 1] == str(learning.GPU_SEEDS) and cmd.count("--seeds") == 1
-    assert learning.train_command(SETTINGS)[learning.train_command(SETTINGS).index("--seeds") + 1] == "32"
     back = learning.resume_command({"run": "r", "device": "gpu"})
     assert ".venv-gpu" in back[0] and back[back.index("--device") + 1] == "gpu"
     assert ".venv-rl" in learning.resume_command({"run": "r"})[0]
-    assert learning.run_settings({"device": "gpu"})["device"] == "GPU"
 
 
-def test_every_run_takes_its_change_limit_from_the_panel():
-    for method in learning.METHODS:
-        cmd = learning.train_command({**SETTINGS, "train_method": method, "train_change": 0.01})
-        assert cmd[cmd.index("--target-change") + 1] == "0.01" and cmd.count("--target-change") == 1
-
-
-SAVED_ARGS = {
-    "cmd": "train", "run": "s2-steps", "slots": 64, "ticks": 256, "seed": 0, "threads": 4,
-    "normal_priority": False, "hours": 1.0, "start": "b187", "plays": 4, "seeds": 32,
-    "games_per_step": 1024, "target_change": 0.005, "change_sample": 4096, "resume": False,
-    "beta": 0.1, "fade": 0.0, "passes": 4, "batch": 512, "lr": 0.0001, "clip": 0.2, "lam": 0.95,
-    "value_coef": 0.5, "entropy_coef": 0.0, "max_grad": 0.5, "eval_every": 0.5, "eval_games": 1000,
-}
-
-
-def test_resume_command_replays_the_runs_own_flags():
-    cmd = learning.resume_command(SAVED_ARGS)
+def test_resume_command_passes_back_the_runs_flags_then_resume():
+    saved = {"cmd": "train", "run": "s2-steps", "hours": 1.0, "plays": 4, "games_per_step": 1024,
+             "resume": False}
+    cmd = learning.resume_command(saved, hours=9.0)
     assert cmd[1:4] == ["-m", "rl.ppo", "train"] and cmd[-1] == "--resume"
-    flags = dict(zip(cmd[4:-1:2], cmd[5:-1:2]))
-    assert flags["--run"] == "s2-steps"
-    assert flags["--games-per-step"] == "1024"
-    assert flags["--eval-every"] == "0.5" and flags["--lr"] == "0.0001"
-    assert "--cmd" not in cmd and cmd.count("--resume") == 1
-    assert "--normal-priority" not in cmd
-
-
-def test_resume_command_parses_back_to_the_saved_args():
-    """What the panel passes on Resume reads back, through rl.ppo's own flags, as the run's args."""
-    import argparse
-    cmd = learning.resume_command({**SAVED_ARGS, "start": "", "normal_priority": True, "lr": 1e-05})
-    assert "--normal-priority" in cmd
-    ap = argparse.ArgumentParser()
-    for key, value in SAVED_ARGS.items():
-        if key in ("cmd", "resume", "normal_priority"):
-            continue
-        ap.add_argument("--" + key.replace("_", "-"), type=type(value))
-    ap.add_argument("--normal-priority", action="store_true")
-    ap.add_argument("--resume", action="store_true")
-    ap.add_argument("--final-check", type=int)
-    ap.add_argument("--worker-threads", type=int)
-    back = vars(ap.parse_args(cmd[4:]))
-    assert back["start"] == "" and back["lr"] == 1e-05 and back["normal_priority"] and back["resume"]
-    assert back["hours"] == 1.0 and back["games_per_step"] == 1024
-
-
-def test_resume_can_give_the_run_new_hours_and_adds_fixed_flags_it_lacks():
-    cmd = learning.resume_command({**SAVED_ARGS, "eval_games": 200}, hours=9.0)
-    flags = dict(zip(cmd[4:-1:2], cmd[5:-1:2]))
-    assert flags["--hours"] == "9.0"
-    assert flags["--final-check"] == "5000"  # the run was started without it
-    assert flags["--eval-games"] == "200"  # its own value wins over the panel's
-    assert cmd.count("--final-check") == 1 and cmd[-1] == "--resume"
+    assert cmd[4:-1] == train_options.resume_flags(saved, 9.0)
+    assert cmd.count("--resume") == 1
 
 
 def test_a_finished_run_resumes_when_given_more_hours(rl_files):
