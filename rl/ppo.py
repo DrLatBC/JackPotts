@@ -27,7 +27,7 @@ from its start on those states (``one_step``'s ``pull``).
 With ``--start-share`` that share of new main lines start from the big-starts pool
 (``rl.starts``, ``--start-pool`` entries, saved with the run).
 
-Each step's points (``rl.selfplay.points``) are reduced by the drift penalty: ``beta``
+Each step's points (``rl.table.Reward``) are reduced by the drift penalty: ``beta``
 times how much more likely the playing policy found its move than the copy does
 (log-probabilities). ``beta`` falls linearly to zero over the first ``--fade`` share
 of the run. Everything is written under ``rl/data/ppo/<run>/``.
@@ -55,12 +55,13 @@ import torch
 import torch.nn.functional as F
 
 from rl.branch import BranchPlay, tally
-from rl.evaluate import (DECK, DECK_NAMES, STAKE, STAKE_NAMES, eval_seed, game_setup, model_file,
-                         playstyle, summary)
+from rl.evaluate import (DECK_NAMES, STAKE_NAMES, eval_seed, game_setup, model_file, playstyle,
+                         summary)
 from rl.model import VALUE_SCALE, Policy, Prepared, act, on, pick_device, widen_optimizer_state
-from rl.selfplay import ENDLESS_BONUS, OVERKILL, WIN_BONUS, SelfPlay, advantages, same_seed_scores
+from rl.selfplay import SelfPlay, advantages, same_seed_scores
 from rl.parallel import ParallelPlay, ParallelSelfPlay, play_split
 from rl.starts import SIZE, StartPool
+from rl.table import DECK, ENDLESS_BONUS, OVERKILL, STAKE, WIN_BONUS, Reward
 from rl.train import heads, load_model, save_model
 
 from balatro_bot.eval_compare import compare, describe  # noqa: E402  (src is on the path once rl is imported)
@@ -293,6 +294,7 @@ def train(args) -> int:
         opt.load_state_dict(widen_optimizer_state(torch.load(out / "optim.pt", map_location=device), opt))
     setup = game_setup(args.deck, args.stake)
     deck, stake = setup
+    reward = Reward.from_args(vars(args))
     pool = None
     if args.branch_rate:
         if args.start_share:
@@ -300,17 +302,14 @@ def train(args) -> int:
             if args.resume:
                 pool.load(out / POOL_FILE)
         branch_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
-                         stake=stake, win_bonus=args.win_bonus, endless_bonus=args.endless_bonus,
-                         overkill=args.overkill, overkill_by_ante=args.overkill_by_ante,
-                         rate=args.branch_rate, draws=args.draws,
+                         stake=stake, reward=reward, rate=args.branch_rate, draws=args.draws,
                          pool=pool, start_share=args.start_share)
         games = (ParallelPlay(args.run, workers=args.workers, threads=args.worker_threads, **branch_kw)
                  if args.workers > 1 else BranchPlay(args.run, **branch_kw))
         games.next_start = state.get("next_start", 0)
     else:
         play_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
-                       stake=stake, win_bonus=args.win_bonus, endless_bonus=args.endless_bonus,
-                       overkill=args.overkill, overkill_by_ante=args.overkill_by_ante)
+                       stake=stake, reward=reward)
         games = (ParallelSelfPlay(args.run, workers=args.workers, threads=args.worker_threads,
                                   **play_kw)
                  if args.workers > 1 and args.plays > 1 else SelfPlay(args.run, **play_kw))

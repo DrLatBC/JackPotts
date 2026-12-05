@@ -146,6 +146,10 @@ _Avoid_: Run (alone), training session
 A model playing the visible game, move for move, for viewers.
 _Avoid_: Live run
 
+**Table**:
+One run being played by the model in Jackdaw: how it started (a seed, a big-starts game or a copy of another table), its moves, its points and its end-of-run row. Self-play, evaluation and branch training all play their games on tables.
+_Avoid_: Slot, line, env, episode
+
 **Mismatch**:
 A hand where the bot's predicted score differs from the score the game reported.
 _Avoid_: Scoring bug, divergence

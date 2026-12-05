@@ -15,7 +15,8 @@ from jackdaw.env.action_space import ActionType
 
 from rl import stream
 from fork_view import augment, strip  # noqa: E402  (on the path once rl.stream is imported)
-from rl.evaluate import DECK, STAKE, play
+from rl.evaluate import play
+from rl.table import DECK, STAKE
 from rl.train import load_model
 
 COPY = Path(__file__).resolve().parents[1] / "data" / "models" / "b187.pt"
@@ -132,7 +133,7 @@ def test_a_won_game_plays_on_into_endless_mode_as_evaluation_does(tmp_path):
     for g in games:
         e = evaluated[g["seed"]]
         assert g["outcome"] == "won" and g["ante"] == 9 and g["endless cut"] is None
-        assert g["endless ante"] == e["endless ante"] and g["steps"] > e["steps"]
+        assert g["endless ante"] == e["endless ante"] and g["steps"] == e["steps"]
     assert {g["endless ante"] for g in games} == {9, 10}
     now = json.loads((tmp_path / "now.json").read_text())
     assert now["wins"] == now["games"] == 2 and now["mean ante"] == 9

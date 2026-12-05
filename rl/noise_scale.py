@@ -63,6 +63,7 @@ def _worker(job: dict) -> list[dict]:
     from rl.branch import BranchPlay, tally
     from rl.evaluate import game_setup, model_file
     from rl.starts import StartPool
+    from rl.table import Reward
     from rl.train import load_model
 
     torch.set_num_threads(job["threads"])
@@ -77,8 +78,7 @@ def _worker(job: dict) -> list[dict]:
         pool.load(Path(job["pool"]))
     games = BranchPlay(f"noise-{job['label']}", seed=1000 + job["worker"],
                        first=job["worker"] * 1_000_000, deck=deck, stake=stake,
-                       win_bonus=a["win_bonus"], endless_bonus=a.get("endless_bonus", 0.0),
-                       overkill=a.get("overkill", 0.0), rate=a["branch_rate"],
+                       reward=Reward.from_args(a), rate=a["branch_rate"],
                        draws=a.get("draws", 4), pool=pool, start_share=a.get("start_share", 0.0))
     out = []
     for c in range(job["chunks"]):

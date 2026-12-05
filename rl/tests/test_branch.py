@@ -14,10 +14,10 @@ from jackdaw.env.action_space import ActionType
 
 from rl import branch, dataset, ppo
 from rl.branch import BranchPlay, tally
-from rl.evaluate import DECK, STAKE, game_setup
-from rl.model import Policy, Prepared, act, choose
-from rl.playback import copy_env, env_view, make_env
+from rl.evaluate import game_setup
+from rl.model import Policy, Prepared, act
 from rl.ppo import scored
+from rl.table import DECK, STAKE, Reward
 from rl.train import save_model
 from balatro_bot import jobs
 
@@ -28,29 +28,10 @@ def model() -> Policy:
     return Policy(width=32, layers=1).eval()
 
 
-def play_out(model, env, info):
-    while True:
-        move = choose(model, Prepared(dataset.examples_of([env_view(info)])))[0]
-        _, terminated, truncated, _, info = env.step(move)
-        if terminated or truncated:
-            return info["game"].state_hash(), env._step_count
-
-
-def test_a_copied_game_plays_out_exactly_like_the_original(model):
-    env = make_env(DECK, STAKE, on_refusal="truncate")
-    _, _, info = env.reset(seed="RLE-000002")
-    for _ in range(25):
-        move = choose(model, Prepared(dataset.examples_of([env_view(info)])))[0]
-        _, _, _, _, info = env.step(move)
-    copy, copy_info = copy_env(env)
-    assert copy_info["game"].state_hash() == info["game"].state_hash()
-    assert play_out(model, copy, copy_info) == play_out(model, env, info)
-
-
 def scored_by_money(monkeypatch):
     """An untrained policy loses every game at ante 1, so every decision would tie: score
     each step by the money it made instead."""
-    monkeypatch.setattr(branch, "points", lambda t, *_: float(t.curr.dollars - t.prev.dollars))
+    monkeypatch.setattr(Reward, "points", lambda self, t: float(t.curr.dollars - t.prev.dollars))
 
 
 @pytest.fixture(scope="module")
@@ -99,9 +80,9 @@ def test_main_lines_score_their_blinds_and_the_win_bonus(model):
 
 
 def test_an_endless_bonus_plays_won_games_on():
-    assert BranchPlay("test")._new_main()["env"]._end_on_win
-    main = BranchPlay("test", endless_bonus=4.0)._new_main()
-    assert not main["env"]._end_on_win and not copy_env(main["env"])[0]._end_on_win
+    assert not BranchPlay("test")._new_main()["table"].endless
+    main = BranchPlay("test", reward=Reward(endless_bonus=4.0))._new_main()
+    assert main["table"].endless and main["table"].copy().endless
 
 
 def test_a_branch_back_on_its_main_lines_path_stops_tied():
@@ -129,15 +110,15 @@ def test_a_legal_boss_reroll_is_branched_on_once_per_ante_and_learned_like_any_m
     bp = BranchPlay("test", rate=0.0, mains=1)
     bp._pairs, bp._states, bp._finished, bp._resolved = [], [], [], []
     main = bp._new_main()
-    game = main["info"]["game"]
+    game = main["table"].game
     snapshot = game.to_dict()
     snapshot["sets"]["used_vouchers"] = ["v_directors_cut"]
     game.replace_state(snapshot)
     game.debug_set(money=30)
-    main["env"], main["info"] = copy_env(main["env"])
+    main["table"] = main["table"].copy()
     bp.lines = [main]
-    view = env_view(main["info"])
-    assert main["info"]["action_mask"].type_mask[branch.REROLL]
+    view = main["table"].view
+    assert main["table"].mask.type_mask[branch.REROLL]
 
     bp._tick(model)
     branches = [line for line in bp.lines if line["role"] == "branch"]
@@ -162,8 +143,8 @@ def at_first_shop(bp: BranchPlay) -> dict:
     main = bp._new_main()
     for move in (ActionType.SelectBlind, ActionType.PlayHand, ActionType.CashOut):
         if move == ActionType.PlayHand:
-            main["info"]["game"].debug_set(chips=1e9)
-            main["env"], main["info"] = copy_env(main["env"])
+            main["table"].game.debug_set(chips=1e9)
+            main["table"] = main["table"].copy()
         cards = (0,) if move == ActionType.PlayHand else None
         bp._step(main, FactoredAction(int(move), card_target=cards))
     return main
@@ -180,10 +161,10 @@ def test_a_forced_move_comes_up_once_per_occasion_with_its_chance(model, monkeyp
     bp = BranchPlay("test", rate=0.0, mains=1)
     bp._pairs, bp._states, bp._finished, bp._resolved = [], [], [], []
     main = bp._new_main() if phase == "blind_select" else at_first_shop(bp)
-    assert main["info"]["game"].phase.value == phase
-    assert main["info"]["action_mask"].type_mask[forced]
+    assert main["table"].game.phase.value == phase
+    assert main["table"].mask.type_mask[forced]
     bp.lines = [main]
-    prep = Prepared(dataset.examples_of([env_view(main["info"])]))
+    prep = Prepared(dataset.examples_of([main["table"].view]))
     greedy = act(model, prep)[0]
 
     monkeypatch.setitem(branch.FORCED, forced, (branch.FORCED[forced][0], 0.0))
@@ -195,7 +176,7 @@ def test_a_forced_move_comes_up_once_per_occasion_with_its_chance(model, monkeyp
     assert bp._forced(model, prep, greedy) == {}
 
     (move, logp), = got.values()
-    view = env_view(main["info"])
+    view = main["table"].view
     ex, stored, _ = branch._pair_examples([(view, greedy[0], 0.0, move, logp, 1.0)], DECK, STAKE)
     with torch.no_grad():
         assert np.isclose(scored(model, Prepared(ex), np.arange(2))[0].numpy()[1], stored[1], atol=1e-5)
@@ -260,12 +241,12 @@ def at_first_hand(bp: BranchPlay, seal: str | None) -> dict:
 
     main = bp._new_main()
     bp._step(main, FactoredAction(int(ActionType.SelectBlind)))
-    game = main["info"]["game"]
+    game = main["table"].game
     snapshot = game.to_dict()
     for card in snapshot["areas"]["hand"]:
         card["seal"] = seal
     game.replace_state(snapshot)
-    main["env"], main["info"] = copy_env(main["env"])
+    main["table"] = main["table"].copy()
     return main
 
 
@@ -284,9 +265,9 @@ def seal_minded():
 def test_hiding_seals_changes_only_the_hand_and_pack_cards_seals():
     bp = BranchPlay("test", rate=0.0, mains=1)
     main = at_first_hand(bp, "Gold")
-    prep = Prepared(dataset.examples_of([env_view(main["info"])]))
+    prep = Prepared(dataset.examples_of([main["table"].view]))
     hidden = prep.without_seals()
-    assert (prep.cats[:-1, 6] > 0).sum() == len(main["info"]["game"].hand)
+    assert (prep.cats[:-1, 6] > 0).sum() == len(main["table"].game.hand)
     assert (hidden.cats[:, 6] == 0).all()
     changed = np.flatnonzero((hidden.feat != prep.feat).any(0))
     assert len(changed) == 1 and (hidden.cats[:, :6] == prep.cats[:, :6]).all()
@@ -297,7 +278,7 @@ def test_a_play_with_sealed_cards_branches_on_the_seal_blind_play_once_per_blind
     bp._pairs, bp._states, bp._finished, bp._resolved = [], [], [], []
     main = at_first_hand(bp, "Gold")
     bp.lines = [main]
-    view = env_view(main["info"])
+    view = main["table"].view
     prep = Prepared(dataset.examples_of([view]))
     greedy = act(seal_minded, prep)[0]
     blind = act(seal_minded, prep.without_seals())[0][0]
@@ -322,11 +303,11 @@ def test_no_seal_branch_without_sealed_cards_or_where_the_seal_changes_nothing(s
     bp = BranchPlay("test", rate=0.0, mains=1)
     main = at_first_hand(bp, None)
     bp.lines = [main]
-    prep = Prepared(dataset.examples_of([env_view(main["info"])]))
+    prep = Prepared(dataset.examples_of([main["table"].view]))
     assert bp._sealed(seal_minded, prep, act(seal_minded, prep)[0], set()) == {}
     sealed = at_first_hand(bp, "Red")
     bp.lines = [sealed]
-    prep = Prepared(dataset.examples_of([env_view(sealed["info"])]))
+    prep = Prepared(dataset.examples_of([sealed["table"].view]))
     blind = act(seal_minded, prep.without_seals())[0]
     assert bp._sealed(seal_minded, prep, blind, set()) == {}
     assert sealed["forced"] == set()  # the occasion waits for a point where the seal matters

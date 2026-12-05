@@ -13,7 +13,8 @@ from jackdaw.engine.data import load
 from jackdaw.env.action_space import ActionType
 
 from rl import dataset
-from rl.evaluate import DECK, STAKE, play, playstyle, score_over_target, summary
+from rl.evaluate import play, playstyle, score_over_target, summary
+from rl.table import DECK, STAKE
 from rl.model import Policy, Prepared, Subsets, choose
 from rl.train import heads, load_model, loss_of, measure, report, train
 
@@ -167,6 +168,7 @@ def test_endless_play_keeps_the_won_game_and_adds_how_far_it_went():
         if base["won"]:
             assert r.pop("endless ante") >= 9 and "endless cut" in r
             r.pop("endless cut")
+            assert r.pop("steps") > base.pop("steps")  # steps count the endless part too
         assert r == base
 
 

@@ -100,7 +100,7 @@ def test_a_restart_is_its_own_main_line_and_stays_out_of_fresh_game_stats(model)
     bp = BranchPlay("test-starts", seed=1, rate=0.3, mains=2, pool=pool, start_share=1.0)
     main = bp._new_main()
     assert main["start"] and main["seed"].startswith("start-test-starts-")
-    assert main["info"]["game"].state_hash() == want
+    assert main["table"].game.state_hash() == want
     assert bp.next_seed == 0
     batch = bp.play(model, 4)
     assert batch.finished and all(r["start"] for r in batch.finished)
@@ -115,7 +115,7 @@ def test_fresh_lines_feed_the_pool_with_each_hand_over_target(model, monkeypatch
     main = bp._new_main()
     assert not main["start"]
     bp._step(main, FactoredAction(int(ActionType.SelectBlind)))
-    target = main["info"]["state"].blind_chips
+    target = main["table"].game.blind.chips
     bp._step(main, FactoredAction(int(ActionType.PlayHand), card_target=(0,)))
-    scored = main["info"]["game"].last_score.total
+    scored = main["table"].game.last_score.total
     assert seen == [(scored / target, 1)]

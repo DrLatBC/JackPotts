@@ -15,19 +15,17 @@ import json
 import math
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import torch
 from jackdaw.bridge.backend import DECK_FROM_BOT, STAKE_FROM_BOT
-from jackdaw.core.game import IllegalActionError
 from jackdaw.env.action_space import ActionType
 from jackdaw.env.rewards import Transition
 
 from rl import dataset
 from rl.model import Policy, Prepared, choose
-from rl.ordering import put_in_order
-from rl.playback import env_view, make_env, no_legal_action, read_seeds
+from rl.playback import read_seeds
+from rl.table import DECK, MAX_STEPS, STAKE, Table, final_ante
 from rl.train import HELDOUT, load_model
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -41,11 +39,9 @@ def model_file(name: str) -> Path:
         return DATA / "models" / f"{name}.pt"
     path = Path(name)
     return path if path.is_absolute() else ROOT / path
-WIN_ANTE = 9
-MAX_STEPS = 3000
+
+
 PAST = (1, 2, 4, 6)
-DECK, STAKE = "b_blue", 1
-"""What learning by playing plays on unless a run picks its own: Blue deck, White stake."""
 DECK_NAMES, STAKE_NAMES = list(DECK_FROM_BOT), list(STAKE_FROM_BOT)
 
 
@@ -63,14 +59,12 @@ def eval_seed(n: int) -> str:
 def play(model: Policy, games: list[tuple[str, str, int]], *, parallel: int = 64,
          max_steps: int = MAX_STEPS, order_plays: bool = True, record: bool = False,
          endless: bool = False) -> list[dict]:
-    """Play each ``(seed, deck, stake)`` to its end. Per game: whether it was won, the
-    final ante (9 for a win), the steps taken, why it was cut short, if it was, the
-    ``[times played, final level]`` of each hand type played or levelled, and the keys
-    of the jokers it ended with, and ``beaten``: ``[ante, log of score over target]`` for
-    each blind beaten before the win.
-    ``endless`` plays a won game on into endless mode. Everything above is still as it
-    stood at the win; ``endless ante`` is the ante the game ended on and ``endless cut``
-    why the endless part was cut short, if it was.
+    """Play each ``(seed, deck, stake)`` to its end. Per game: its end-of-run row
+    (``rl.table.Table``), the ``[times played, final level]`` of each hand type played or
+    levelled, the keys of the jokers it ended with, and ``beaten``: ``[ante, log of score
+    over target]`` for each blind beaten before the win.
+    ``endless`` plays a won game on into endless mode; the hand types, jokers, beaten
+    blinds, packs and plays are as they stood at the win.
     ``order_plays`` plays the chosen cards in the bot's left-to-right order
     (``rl.ordering``); without it they score in hand order.
     ``record`` adds ``packs`` (each pack pick or skip: step, ante, the cards on offer,
@@ -84,65 +78,40 @@ def play(model: Policy, games: list[tuple[str, str, int]], *, parallel: int = 64
     while waiting or active:
         while waiting and len(active) < parallel:
             seed, deck, stake = waiting.pop()
-            env = make_env(deck, stake, max_steps=max_steps, end_on_win=not endless)
-            _, _, info = env.reset(seed=seed)
-            active.append({"seed": seed, "env": env, "info": info, "steps": 0, "packs": [], "plays": [],
-                           "beaten": []})
-        prep = Prepared(dataset.examples_of([env_view(slot["info"]) for slot in active]))
+            active.append({"table": Table.start(seed, deck, stake, endless=endless,
+                                                order_plays=order_plays, max_steps=max_steps),
+                           "packs": [], "plays": [], "beaten": [], "won": None})
+        prep = Prepared(dataset.examples_of([slot["table"].view for slot in active]))
         actions = choose(model, prep)
         still = []
         for slot, action in zip(active, actions):
-            cut = None
-            before = record and "won" not in slot and _note_pack(slot, action)
-            if order_plays and action.action_type == ActionType.PlayHand:
-                action = replace(
-                    action, card_target=put_in_order(slot["info"]["game"], action.card_target))
-            try:
-                _, terminated, truncated, _, info = slot["env"].step(action)
-            except IllegalActionError as e:
-                terminated, truncated, info = False, True, slot["info"]
-                cut = f"refused: {e}"
-            if not (terminated or truncated) and no_legal_action(info):
-                truncated, cut = True, "no legal action"
-            if cut is None and "won" not in slot:
-                _note_beaten(slot, Transition.from_step(action, terminated, truncated, info))
+            t = slot["table"]
+            before = record and slot["won"] is None and _note_pack(slot, action)
+            step = t.step(action)
+            if slot["won"] is None:
+                _note_beaten(slot, step.transition)
             if before:
-                after = _played(info["game"])
-                slot["plays"] += [[slot["steps"], n] for n, c in after.items() if c > before.get(n, 0)]
-            slot["info"] = info
-            slot["steps"] += 1
-            state = info["state"]
-            if truncated and cut is None:
-                cut = ("not ported: " + str(info["not_ported"]) if "not_ported" in info
-                       else "step limit")
-            ended = terminated or truncated
-            if "won" not in slot and state.won and cut is None:
-                slot["won"] = _row(slot, info, True, None, record)
-            if not ended:
+                after = _played(t.game)
+                slot["plays"] += [[t.steps - 1, n] for n, c in after.items() if c > before.get(n, 0)]
+            if step.won_here:
+                slot["won"] = _extras(slot, record)
+            if step.row is None:
                 still.append(slot)
                 continue
-            if "won" in slot:
-                row = slot["won"]
-                if endless:
-                    row["endless ante"], row["endless cut"] = int(state.ante), cut
-            else:
-                row = _row(slot, info, False, cut, record)
-            results.append(row)
+            results.append({**step.row, **(slot["won"] or _extras(slot, record))})
         active = still
     return results
 
 
-def _row(slot: dict, info: dict, won: bool, cut: str | None, record: bool) -> dict:
-    game = info["game"]
+def _extras(slot: dict, record: bool) -> dict:
+    """What evaluation records about a game beyond its end-of-run row, as it stands now."""
+    game = slot["table"].game
     return {
-        "seed": slot["seed"], "won": won,
-        "ante": WIN_ANTE if won else min(int(info["state"].ante), WIN_ANTE),
-        "steps": slot["steps"], "cut": cut,
         "hands": {name: [int(h.played), int(h.level)]
                   for name, h in game.hand_levels.items() if h.played or h.level != 1},
         "jokers": [j.key for j in game.jokers],
-        "beaten": slot["beaten"],
-        **({"packs": slot["packs"], "plays": slot["plays"]} if record else {}),
+        "beaten": list(slot["beaten"]),
+        **({"packs": list(slot["packs"]), "plays": list(slot["plays"])} if record else {}),
     }
 
 
@@ -168,13 +137,13 @@ def _card_name(card) -> str:
 def _note_pack(slot: dict, action) -> dict[str, int] | None:
     """Records a pack pick or skip about to be made; for a play, the times each hand type
     was played before it, so the step after can tell which type it was."""
-    game = slot["info"]["game"]
+    game = slot["table"].game
     if action.action_type == ActionType.PlayHand:
         return _played(game)
     if action.action_type in (ActionType.PickPackCard, ActionType.SkipPack):
         offer = [_card_name(c) for c in game.pack_cards]
         slot["packs"].append({
-            "step": slot["steps"], "ante": int(game.ante), "offer": offer,
+            "step": slot["table"].steps, "ante": int(game.ante), "offer": offer,
             "pick": offer[action.entity_target] if action.action_type == ActionType.PickPackCard else None,
             "levels": {n: int(h.level) for n, h in game.hand_levels.items() if h.level != 1},
         })
@@ -241,7 +210,7 @@ def bot_results(ex: dataset.Examples, seeds: set[str]) -> dict[str, dict]:
             won = bool(ex["g_won"][g])
             out[seed] = {
                 "seed": seed, "won": won,
-                "ante": WIN_ANTE if won else min(int(ex["g_final"][g][0]), WIN_ANTE),
+                "ante": final_ante(won, ex["g_final"][g][0]),
                 "deck": str(ex["g_deck"][g]), "stake": int(ex["g_stake"][g]),
             }
     return out

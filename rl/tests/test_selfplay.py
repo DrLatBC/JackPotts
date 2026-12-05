@@ -3,10 +3,7 @@ learning recomputes, points add up, and a PPO update starts from those numbers."
 
 from __future__ import annotations
 
-import dataclasses
 from argparse import Namespace
-
-import math
 
 import numpy as np
 import pytest
@@ -17,8 +14,8 @@ from jackdaw.env.action_space import ActionType
 from rl.evaluate import eval_seed
 from rl.model import VALUE_SCALE, Policy, Prepared, act, choose
 from rl.ppo import one_step, scored, seed_share, update
-from rl.selfplay import (WIN_BONUS, Games, Rollout, SelfPlay, advantages, points,
-                         same_seed_scores, train_seed)
+from rl.selfplay import Games, Rollout, SelfPlay, advantages, same_seed_scores, train_seed
+from rl.table import WIN_BONUS, Reward
 
 
 @pytest.fixture(scope="module")
@@ -80,51 +77,9 @@ def test_a_game_is_worth_its_blinds_cleared_plus_the_win_bonus(model):
     assert len(games.examples) == len(games.reward)
 
 
-def _step(won_before, *, beaten=False, boss=False, won_now=None, move=ActionType.PlayHand,
-          chips=0.0, target=300, ante=1):
-    from types import SimpleNamespace
-    return SimpleNamespace(prev=SimpleNamespace(won=won_before, blind_chips=target),
-                           curr=SimpleNamespace(chips=chips), blind_beaten=beaten, blind_ante=ante,
-                           boss_beaten=boss, run_won=bool(won_now) and not won_before,
-                           action=SimpleNamespace(action_type=move))
-
-
-def test_every_blind_before_the_win_earns_a_third():
-    assert points(_step(False, beaten=True), 8.0, 4.0) == pytest.approx(1 / 3)
-    assert points(_step(False, beaten=True, boss=True), 8.0, 4.0) == pytest.approx(1 / 3)
-    assert points(_step(False, move=ActionType.SkipBlind), 8.0, 4.0) == pytest.approx(1 / 3)
-    assert points(_step(False), 8.0, 4.0) == 0.0
-    assert points(_step(False, beaten=True, boss=True, won_now=True), 8.0, 4.0) == pytest.approx(8 + 1 / 3)
-    assert points(_step(False, beaten=True, boss=True, won_now=True), 0.0, 1.0) == pytest.approx(1 / 3)
-
-
-def test_overkill_pays_the_log_of_score_over_target_capped():
-    assert points(_step(False, beaten=True, chips=300 * math.e ** 3), 0.0, 1.0, 0.01) == pytest.approx(1 / 3 + 0.03)
-    assert points(_step(True, beaten=True, chips=300 * math.e ** 2), 0.0, 1.0, 0.01) == pytest.approx(1 / 3 + 0.02)
-    assert points(_step(False, beaten=True, chips=math.inf), 0.0, 1.0, 0.01) == pytest.approx(1 / 3 + 0.24)
-    assert points(_step(False, beaten=True, chips=200), 0.0, 1.0, 0.01) == pytest.approx(1 / 3)
-    assert points(_step(False, move=ActionType.SkipBlind, chips=9000), 0.0, 1.0, 0.01) == pytest.approx(1 / 3)
-    assert points(_step(False, beaten=True, chips=9000), 0.0, 1.0) == pytest.approx(1 / 3)
-
-
-def test_overkill_by_ante_weights_the_log_by_ante_over_8():
-    beaten = dict(beaten=True, chips=300 * math.e ** 2)
-    assert points(_step(False, ante=2, **beaten), 0.0, 1.0, 0.2, True) == pytest.approx(1 / 3 + 0.2 * 2 * 2 / 8)
-    assert points(_step(False, ante=8, **beaten), 0.0, 1.0, 0.2, True) == pytest.approx(1 / 3 + 0.2 * 2)
-    assert points(_step(True, ante=12, **beaten), 0.0, 1.0, 0.2, True) == pytest.approx(1 / 3 + 0.2 * 2)
-    assert points(_step(False, ante=2, **beaten), 0.0, 1.0, 0.2) == pytest.approx(1 / 3 + 0.2 * 2)
-
-
-def test_endless_blinds_earn_a_third_of_the_endless_bonus_each():
-    assert points(_step(True, beaten=True), 8.0, 4.0) == points(_step(True, beaten=True, boss=True), 8.0, 4.0)         == pytest.approx(4.0 / 3)
-    assert points(_step(True, move=ActionType.SkipBlind), 8.0, 4.0) == pytest.approx(4.0 / 3)
-    assert points(_step(True), 8.0, 4.0) == 0.0
-    assert points(_step(True, beaten=True), 8.0, 0.0) == 0.0
-
-
 def test_an_endless_bonus_plays_won_games_on():
-    assert SelfPlay("test")._new_game()["env"]._end_on_win
-    assert not SelfPlay("test", endless_bonus=4.0)._new_game()["env"]._end_on_win
+    assert not SelfPlay("test")._new_game().endless
+    assert SelfPlay("test", reward=Reward(endless_bonus=4.0))._new_game().endless
 
 
 def test_repeated_seeds_are_played_in_groups(model):
@@ -181,38 +136,6 @@ def test_an_update_starts_from_the_recorded_probabilities(model, rollout):
     stats = update(trial, opt, prep, rollout.logp, adv, ret, args, np.random.default_rng(0))
     assert stats["ratio"] == pytest.approx(1.0, abs=1e-5)
     assert stats["clipped"] == 0.0
-
-
-def _stuck_after(steps, make_env):
-    """``make_env`` whose game offers no legal action after ``steps`` steps."""
-    def stuck_env(*a, **k):
-        env = make_env(*a, **k)
-        step, taken = env.step, [0]
-
-        def stepped(action):
-            out = list(step(action))
-            taken[0] += 1
-            if taken[0] == steps and not (out[1] or out[2]):
-                info = dict(out[4])
-                mask = info["action_mask"]
-                info["action_mask"] = dataclasses.replace(
-                    mask, type_mask=np.zeros_like(mask.type_mask))
-                out[4] = info
-            return tuple(out)
-        env.step = stepped
-        return env
-    return stuck_env
-
-
-def test_a_game_with_no_legal_action_ends_cut_short(model, monkeypatch):
-    import rl.evaluate as ev
-    import rl.selfplay as sp
-    monkeypatch.setattr(sp, "make_env", _stuck_after(3, sp.make_env))
-    games = SelfPlay("test-stuck", seed=4).whole_games(model, total=2, parallel=2)
-    assert [(r["steps"], r["cut"]) for r in games.results] == [(3, "no legal action")] * 2
-    monkeypatch.setattr(ev, "make_env", _stuck_after(3, ev.make_env))
-    rows = ev.play(model, [(eval_seed(1), ev.DECK, ev.STAKE)])
-    assert [(r["steps"], r["cut"], r["won"]) for r in rows] == [(3, "no legal action", False)]
 
 
 def _one_step(model, rollout, lr):

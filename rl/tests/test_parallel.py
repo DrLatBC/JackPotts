@@ -89,7 +89,8 @@ def test_parallel_same_seed_play_keeps_each_seeds_plays_together():
 
 def test_split_evaluation_plays_the_same_games_as_one_process():
     import torch
-    from rl.evaluate import DECK, STAKE, eval_seed, play
+    from rl.evaluate import eval_seed, play
+    from rl.table import DECK, STAKE
     from rl.model import Policy
     from rl.parallel import play_split
     torch.manual_seed(0)

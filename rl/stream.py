@@ -38,10 +38,10 @@ from jackdaw.env.action_space import FREE_ACTION_TYPES, ActionType, factored_to_
 from jackdaw.env.balatro_env import _rust_view
 
 from rl import dataset
-from rl.evaluate import WIN_ANTE
 from rl.features import CONSUMABLE, ENTITY_LIST, HAND, JOKER, MAX_FREE_MOVES, PACK, SHOP, View, view_from
 from rl.model import Prepared, weigh
 from rl.ordering import put_in_order
+from rl.table import final_ante
 from rl.train import load_model
 from balatro_bot import jobs  # noqa: E402
 from fork_view import strip  # noqa: E402
@@ -347,7 +347,7 @@ class Player:
             result["endless cut"] = None if cut == "lost" else cut
         if self.adapter.started:
             g = self.adapter.game
-            result["ante"] = WIN_ANTE if won else min(int(g.ante), WIN_ANTE)
+            result["ante"] = final_ante(won, g.ante)
             result["round"] = int(g.round)
         result["steps"] = self.now["steps"]
         result["hands"] = self.now["hands played"]

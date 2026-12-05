@@ -2,11 +2,11 @@
 
 Main lines play new training seeds, always taking the policy's most likely move. At a
 share (``rate``) of their steps the policy draws up to ``draws`` moves looking for one
-that is not that move; when one comes up, a copy of the game (``rl.playback.copy_env``)
+that is not that move; when one comes up, a copy of the main line's table (``rl.table``)
 plays it, then plays on the same way. Both lines play to their game's end (with an endless
 bonus, a won game's end in endless mode), and the decision is worth the main line's points
-less the copy's: each line adds up its steps' ``rl.selfplay.points``, a copy starting from
-its main line's points at the decision.
+less the copy's: each line's table adds up its steps' points (``rl.table.Reward``), a copy
+starting from its main line's points at the decision.
 
 A copy whose state at a blind select is the main line's state at the same ante and round
 has rejoined it: the state holds the game's random streams, so the rest plays out alike.
@@ -37,21 +37,18 @@ does better teaches the policy what the seal is worth there.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import numpy as np
 import torch
 
 from jackdaw.env.action_space import ActionType
 from jackdaw.env.game_spec import FactoredAction
-from jackdaw.env.rewards import Transition
 
 from rl import dataset, starts
-from rl.evaluate import DECK, MAX_STEPS, STAKE, WIN_ANTE
 from rl.model import DISCARD, PICK, PLAY, Policy, Prepared, _complete, act, complete
-from rl.ordering import put_in_order
-from rl.playback import copy_env, env_from_game, env_view, make_env, no_legal_action
-from rl.selfplay import ENDLESS_BONUS, OVERKILL, WIN_BONUS, points, train_seed
+from rl.selfplay import train_seed
+from rl.table import DECK, MAX_STEPS, STAKE, Reward, Table
 
 REROLL = int(ActionType.RerollBoss)
 SKIP = int(ActionType.SkipBlind)
@@ -100,14 +97,11 @@ class BranchPlay:
     after it, and their branches. Lines carry over from one ``play`` call to the next."""
 
     def __init__(self, run: str, *, seed: int = 0, first: int = 0, deck: str = DECK,
-                 stake: int = STAKE, win_bonus: float = WIN_BONUS, rate: float = 0.05,
+                 stake: int = STAKE, reward: Reward = Reward(), rate: float = 0.05,
                  draws: int = 4, mains: int = 64, max_steps: int = MAX_STEPS,
-                 endless_bonus: float = ENDLESS_BONUS, overkill: float = OVERKILL,
-                 overkill_by_ante: bool = False, pool: starts.StartPool | None = None, start_share: float = 0.0,
+                 pool: starts.StartPool | None = None, start_share: float = 0.0,
                  stride: int = 1, first_start: int = 0) -> None:
-        self.run, self.deck, self.stake, self.win_bonus = run, deck, stake, win_bonus
-        self.endless_bonus, self.overkill = endless_bonus, overkill
-        self.overkill_by_ante = overkill_by_ante
+        self.run, self.deck, self.stake, self.reward = run, deck, stake, reward
         self.pool, self.start_share = pool, start_share
         self.next_start, self.stride = first_start, stride
         self.rate, self.draws, self.mains, self.max_steps = rate, draws, mains, max_steps
@@ -140,28 +134,27 @@ class BranchPlay:
     def _new_main(self) -> dict:
         """A main line on the next training seed, or at the start share from a big-starts
         pool copy (``rl.starts``) under its own key, so its branches rejoin only it."""
-        kw = {"on_refusal": "truncate", "max_steps": self.max_steps,
-              "end_on_win": not self.endless_bonus}
+        kw = {"reward": self.reward, "endless": not self.reward.end_on_win,
+              "max_steps": self.max_steps}
         restart = (self.pool is not None and self.pool.ready
                    and self.rng.random() < self.start_share)
         if restart:
             seed = f"start-{self.run}-{self.next_start:07d}"
             self.next_start += self.stride
-            env, info = env_from_game(self.pool.draw(self.rng), self.deck, self.stake, **kw)
+            table = Table.from_game(seed, self.pool.draw(self.rng), self.deck, self.stake, **kw)
         else:
             seed = train_seed(self.run, self.next_seed)
             self.next_seed += self.stride
-            env = make_env(self.deck, self.stake, **kw)
-            _, _, info = env.reset(seed=seed)
+            table = Table.start(seed, self.deck, self.stake, **kw)
         self.seeds[seed] = {"result": None, "hash": {}, "open": 0, "waiting": []}
-        return {"role": "main", "seed": seed, "env": env, "info": info, "steps": 0, "points": 0.0,
+        return {"role": "main", "seed": seed, "table": table,
                 "start": restart, "kept": starts.history(),
                 "blinds": 0, "shops": 0, "forced": set()}
 
     def _tick(self, model: Policy) -> None:
         while sum(line["role"] == "main" for line in self.lines) < self.mains:
             self.lines.append(self._new_main())
-        views = [env_view(line["info"]) for line in self.lines]
+        views = [line["table"].view for line in self.lines]
         prep = Prepared(dataset.examples_of(views))
         greedy, glogp, _ = act(model, prep)
         tried = [k for k, line in enumerate(self.lines)
@@ -213,12 +206,12 @@ class BranchPlay:
         for k, line in enumerate(self.lines):
             if line["role"] != "main":
                 continue
-            legal = line["info"]["action_mask"].type_mask
+            legal = line["table"].mask.type_mask
             pick = None
             for ty, (when, chance) in FORCED.items():
                 if not legal[ty]:
                     continue
-                occasion = (ty, int(line["info"]["game"].ante) if when == "ante" else line[f"{when}s"])
+                occasion = (ty, int(line["table"].game.ante) if when == "ante" else line[f"{when}s"])
                 if occasion in line["forced"]:
                     continue
                 line["forced"].add(occasion)
@@ -248,13 +241,13 @@ class BranchPlay:
         for k, line in enumerate(self.lines):
             if line["role"] != "main" or k in taken:
                 continue
-            g = line["info"]["game"]
+            g = line["table"].game
             phase = g.phase.value
             if phase == "selecting_hand" and greedy[k].action_type in (PLAY, DISCARD):
                 if any(c.seal for c in g.hand):
                     blind_rows.append(k)
             elif phase == "pack_opening":
-                legal = line["info"]["action_mask"].entity_masks.get(ActionType.PickPackCard)
+                legal = line["table"].mask.entity_masks.get(ActionType.PickPackCard)
                 passed = [i for i, c in enumerate(g.pack_cards) if c.key in SEAL_SPECTRALS
                           and legal is not None and legal[i]
                           and not (greedy[k].action_type == PICK and greedy[k].entity_target == i)]
@@ -269,7 +262,7 @@ class BranchPlay:
         rows = []
         for k in alts:
             line = self.lines[k]
-            kind = "pack" if line["info"]["game"].phase.value == "pack_opening" else "hand"
+            kind = "pack" if line["table"].game.phase.value == "pack_opening" else "hand"
             occasion = ("seal " + kind, line["blinds"], line["shops"])
             if occasion in line["forced"]:
                 continue
@@ -283,42 +276,33 @@ class BranchPlay:
 
     def _branch(self, main: dict, view, move, move_logp: float, alt, alt_logp: float,
                 seal: bool = False) -> dict:
-        g = main["info"]["game"]
-        env, info = copy_env(main["env"])
+        g = main["table"].game
         self.seeds[main["seed"]]["open"] += 1
         decision = {"phase": g.phase.value, "ante": int(g.ante), "round": int(g.round),
                     "main move": ActionType(move.action_type).name,
                     "drawn move": ActionType(alt.action_type).name, "seal": seal,
                     "pair": (view, move, move_logp, alt, alt_logp)}
-        return {"role": "branch", "seed": main["seed"], "env": env, "info": info, "steps": 0,
-                "points": main["points"], "force": alt, "decision": decision, "hashes": {}}
+        return {"role": "branch", "seed": main["seed"], "table": main["table"].copy(),
+                "force": alt, "decision": decision, "hashes": {}}
 
     def _step(self, line: dict, move: FactoredAction) -> bool:
         """Play one move; True while the line goes on."""
-        game = line["info"]["game"]
+        table = line["table"]
         if line["role"] == "main":
             line["blinds"] += move.action_type in (ActionType.SelectBlind, ActionType.SkipBlind)
             line["shops"] += move.action_type == ActionType.CashOut
             if self.pool is not None:
-                starts.note_decision(game, line["kept"])
-        if move.action_type == ActionType.PlayHand:
-            move = replace(move, card_target=put_in_order(game, move.card_target))
-        _, terminated, truncated, _, info = line["env"].step(move)
-        line["points"] += points(Transition.from_step(move, terminated, truncated, info),
-                                 self.win_bonus, self.endless_bonus, self.overkill,
-                                 self.overkill_by_ante)
+                starts.note_decision(table.game, line["kept"])
+        step = table.step(move)
         if (self.pool is not None and line["role"] == "main"
                 and move.action_type == ActionType.PlayHand):
-            target, scored = info["prev_state"].blind_chips, info["game"].last_score
+            target, scored = step.transition.prev.blind_chips, table.game.last_score
             if target > 0 and scored is not None:
                 self.pool.offer(scored.total / target, line["kept"])
-        line["info"] = info
-        line["steps"] += 1
-        stuck = not (terminated or truncated) and no_legal_action(info)
-        if terminated or truncated or stuck:
-            self._ended(line, _result(info, truncated or stuck, stuck))
+        if step.row is not None:
+            self._ended(line, step.row)
             return False
-        g = info["game"]
+        g = table.game
         if g.phase.value == "blind_select":
             book = self.seeds[line["seed"]]["hash"] if line["role"] == "main" else line["hashes"]
             key = (int(g.ante), int(g.round))
@@ -339,9 +323,8 @@ class BranchPlay:
 
     def _ended(self, line: dict, result: dict) -> None:
         seed = self.seeds[line["seed"]]
-        result = {**result, "points": line["points"]}
         if line["role"] == "main":
-            result = {**result, "seed": line["seed"], "steps": line["steps"], "start": line["start"]}
+            result = {**result, "start": line["start"]}
             seed["result"] = result
             self._finished.append(result)
             for decision, branch in seed["waiting"]:
@@ -379,20 +362,6 @@ class BranchPlay:
         self._resolved.append(decision)
         if not cut and diff != 0.0:
             self._pairs.append((view, move, move_logp, alt, alt_logp, diff))
-
-
-def _result(info: dict, truncated: bool, stuck: bool) -> dict:
-    """A line's end. A won game cut short in endless mode keeps its win and the points it
-    earned there."""
-    state = info["state"]
-    won = bool(state.won)
-    cut = None
-    if stuck and not won:
-        cut = "no legal action"
-    elif truncated and not won:
-        cut = next((f"{k}: {info[k]}" for k in ("refused", "not_ported", "vetoed") if k in info),
-                   "step limit")
-    return {"won": won, "ante": WIN_ANTE if won else min(int(state.ante), WIN_ANTE), "cut": cut}
 
 
 def _examples(rows, deck: str, stake: int) -> dataset.Examples:
