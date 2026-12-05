@@ -158,6 +158,14 @@ _Avoid_: Run view (that is the bot's view of one game), tab state
 One setting of a learning run (`rl.ppo train`'s flags), with two defaults: the old value a run that never set it plays with, and the new value the panel starts a new run at.
 _Avoid_: Run setting (that is how a run's chosen options are shown), parameter
 
+**Checkpoint**:
+A saved policy (`latest.pt`, `u#####.pt`, `start.pt`, the copies in `rl/data/models/`) with its settings, its meta and the Jackdaw and action versions it plays, beside its optimizer state (`optim.pt`). Saved and loaded only by `rl.model`.
+_Avoid_: Model file, weights (alone)
+
+**Move log-probability**:
+The log of how likely the policy finds a move: its type, its item and its cards together, from one pass through the heads (`rl.model.Heads`). Play records it and learning recomputes it.
+_Avoid_: Action score, logit
+
 **Stream**:
 A model playing the visible game, move for move, for viewers.
 _Avoid_: Live run

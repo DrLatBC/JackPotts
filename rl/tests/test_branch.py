@@ -15,10 +15,8 @@ from jackdaw.env.action_space import ActionType
 from rl import branch, dataset, ppo
 from rl.branch import BranchPlay, tally
 from rl.evaluate import game_setup
-from rl.model import Policy, Prepared, act
-from rl.ppo import scored
+from rl.model import Policy, Prepared, act, save_model, scored
 from rl.table import DECK, STAKE, Reward
-from rl.train import save_model
 from balatro_bot import jobs, run_folder
 
 
@@ -192,7 +190,7 @@ def test_a_short_branch_run_writes_its_log_decisions_and_status(model, tmp_path,
     monkeypatch.setattr(run_folder, "ROOT", tmp_path / "ppo")
     monkeypatch.setattr(ppo, "Reward", ByMoney)
     start = tmp_path / "start.pt"
-    save_model(start, model, {"width": 32, "layers": 1}, {"training games": 0})
+    save_model(start, model, {"training games": 0})
     monkeypatch.setattr(sys, "argv", [
         "rl.ppo", "train", "--run", "br", "--start", str(start), "--hours", "0.00001",
         "--branch-rate", "0.3", "--decisions-per-step", "4", "--win-bonus", "16",

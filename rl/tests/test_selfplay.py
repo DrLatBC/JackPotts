@@ -12,8 +12,8 @@ import torch
 from jackdaw.env.action_space import ActionType
 
 from rl.evaluate import eval_seed
-from rl.model import VALUE_SCALE, Policy, Prepared, act, choose
-from rl.ppo import one_step, scored, seed_share, update
+from rl.model import VALUE_SCALE, Policy, Prepared, act, choose, scored
+from rl.ppo import one_step, seed_share, update
 from rl.selfplay import Games, Rollout, SelfPlay, advantages, same_seed_scores, train_seed
 from rl.table import WIN_BONUS, Reward
 

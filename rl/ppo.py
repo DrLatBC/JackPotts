@@ -59,12 +59,14 @@ import torch.nn.functional as F
 
 from rl.branch import BranchPlay, tally
 from rl.evaluate import eval_seed, game_setup, model_file, playstyle, summary
-from rl.model import VALUE_SCALE, Policy, Prepared, act, on, pick_device, widen_optimizer_state
+from rl.model import (
+    VALUE_SCALE, Policy, Prepared, act, load_model, load_optimizer, on, pick_device, save_model,
+    save_optimizer, scored,
+)
 from rl.selfplay import SelfPlay, advantages, same_seed_scores
 from rl.parallel import ParallelPlay, ParallelSelfPlay, play_split
 from rl.starts import StartPool
 from rl.table import DECK, STAKE, Reward
-from rl.train import heads, load_model, save_model
 
 from balatro_bot.eval_compare import compare, describe  # noqa: E402  (src is on the path once rl is imported)
 from balatro_bot import jobs, run_folder, train_options  # noqa: E402
@@ -84,33 +86,6 @@ def below_normal_priority() -> None:
         kernel.SetPriorityClass.argtypes = (ctypes.c_void_p, ctypes.c_uint32)
         if not kernel.SetPriorityClass(kernel.GetCurrentProcess(), BELOW_NORMAL):
             print(f"Could not lower priority: {ctypes.WinError(ctypes.get_last_error())}", file=sys.stderr)
-
-
-def scored(model: Policy, prep: Prepared, idx: np.ndarray):
-    """Per example: the log-probability of its stored action, the entropy of the
-    choices that action went through, and the value."""
-    out = heads(model, prep, idx)
-    logits, label = out["type"]
-    logp = torch.log_softmax(logits, -1).gather(-1, label[:, None]).squeeze(-1)
-    ent = _entropy(logits)
-    if "item" in out:
-        rows, logits, label, _ = out["item"]
-        rows = torch.as_tensor(rows, device=logp.device)
-        logp = logp.index_add(0, rows, torch.log_softmax(logits, -1).gather(-1, label[:, None]).squeeze(-1))
-        ent = ent.index_add(0, rows, _entropy(logits))
-    for rows, logits, label, _ in out["sets"]:
-        rows = torch.as_tensor(rows, device=logp.device)
-        logp = logp.index_add(0, rows, torch.log_softmax(logits, -1).gather(-1, label[:, None]).squeeze(-1))
-        ent = ent.index_add(0, rows, _entropy(logits))
-    return logp, ent, out["value"]
-
-
-def _entropy(logits: torch.Tensor) -> torch.Tensor:
-    # Illegal choices have -inf logits; their log-probability is replaced before the
-    # product so neither the value nor its gradient meets 0 x inf.
-    logp = torch.log_softmax(logits, -1)
-    safe = torch.where(torch.isfinite(logp), logp, torch.zeros_like(logp))
-    return -(safe.exp() * safe).masked_fill(~torch.isfinite(logp), 0.0).sum(-1)
 
 
 @torch.no_grad()
@@ -203,8 +178,7 @@ def fit_value(args) -> int:
         "cut short": [g["cut"] for g in played.results if g["cut"]],
     }
     print(json.dumps(result, indent=2))
-    save_model(folder.start, model, model.config,
-               {**meta, "copy": args.start, "value fit": result})
+    save_model(folder.start, model, {**meta, "copy": args.start, "value fit": result})
     write_json(folder.value_fit, result)
     return 0
 
@@ -273,7 +247,7 @@ def train(args) -> int:
         state["args"]["hours"] = args.hours  # a resume may give the run more hours
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
     if args.resume and folder.optimizer.exists():
-        opt.load_state_dict(widen_optimizer_state(torch.load(folder.optimizer, map_location=device), opt))
+        load_optimizer(folder.optimizer, opt)
     setup = game_setup(args.deck, args.stake)
     deck, stake = setup
     reward = Reward.from_args(vars(args))
@@ -300,7 +274,7 @@ def train(args) -> int:
     report(status, phase="running", copy=meta["copy"], beta=state["beta"], doing="playing",
            **train_options.run_settings(vars(args)), **progress(state, args), **resumed_numbers(folder))
     if not args.resume and args.eval_every:
-        save_model(folder.latest, model, model.config, {**meta, "updates": 0})
+        save_model(folder.latest, model, {**meta, "updates": 0})
         evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
     began = time.perf_counter() - state["seconds"]
     learn_args = replace_ns(args, value_coef=0.0) if args.plays > 1 else args
@@ -396,8 +370,8 @@ def train(args) -> int:
               f"ent {stats['entropy']:.2f}  {moved}  "
               + (f"starts {line['restarts finished']} pool {line['pool']}  " if pool is not None else "")
               + f"play {line['play s']:.0f}s learn {line['learn s']:.0f}s", flush=True)
-        save_model(folder.latest, model, model.config, {**meta, "updates": state["updates"]})
-        torch.save(opt.state_dict(), folder.optimizer)
+        save_model(folder.latest, model, {**meta, "updates": state["updates"]})
+        save_optimizer(folder.optimizer, opt)
         if pool is not None:
             pool.save(folder.pool)
         write_json(folder.state_file, state)

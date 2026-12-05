@@ -46,7 +46,7 @@ def flat_grad(model) -> np.ndarray:
 def gradient_sum(model, prep, adv: np.ndarray, batch: int = 512) -> np.ndarray:
     """The sum over examples of adv times the gradient of the move's log-probability:
     ``one_step``'s policy-gradient loss before its division by the example count."""
-    from rl.ppo import scored
+    from rl.model import scored
     model.train()
     model.zero_grad(set_to_none=True)
     adv_t = torch.from_numpy(adv.astype(np.float32))
@@ -63,7 +63,7 @@ def _worker(job: dict) -> list[dict]:
     from rl.evaluate import game_setup, model_file
     from rl.starts import StartPool
     from rl.table import Reward
-    from rl.train import load_model
+    from rl.model import load_model
 
     torch.set_num_threads(job["threads"])
     torch.manual_seed(job["worker"])
@@ -159,8 +159,7 @@ def report(sums: np.ndarray, examples: np.ndarray, decisions: np.ndarray, seed: 
 
 def measure(args) -> int:
     from rl.evaluate import model_file
-    from rl.model import Prepared
-    from rl.train import load_model
+    from rl.model import Prepared, load_model
 
     from balatro_bot.run_folder import RunFolder
 

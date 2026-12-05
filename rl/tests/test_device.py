@@ -9,9 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from rl.model import Policy, Prepared, act, pick_device
-from rl.ppo import scored
-from rl.train import load_model, save_model
+from rl.model import Policy, Prepared, act, load_model, pick_device, save_model, scored
 
 
 def _gpu():
@@ -66,8 +64,7 @@ def test_learning_gradients_match_the_cpu(prep, pair):
 
 def test_a_policy_saved_from_the_gpu_loads_on_the_cpu(tmp_path, pair):
     _, gpu = pair
-    gpu.config = {"width": 32, "layers": 1}
-    save_model(tmp_path / "p.pt", gpu, gpu.config, {})
+    save_model(tmp_path / "p.pt", gpu, {})
     loaded, _ = load_model(tmp_path / "p.pt")
     assert loaded.device.type == "cpu"
     for k, v in gpu.state_dict().items():

@@ -17,7 +17,7 @@ from rl import legal, stream
 from fork_view import augment, strip  # noqa: E402  (on the path once rl.stream is imported)
 from rl.evaluate import play
 from rl.table import DECK, STAKE
-from rl.train import load_model
+from rl.model import load_model
 
 COPY = Path(__file__).resolve().parents[1] / "data" / "models" / "b187.pt"
 pytestmark = pytest.mark.skipif(not COPY.exists(), reason="needs the b187 copy")

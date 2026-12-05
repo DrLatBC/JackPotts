@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import importlib.metadata
 import json
 import math
 import sys
@@ -24,13 +23,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from jackdaw.env.action_space import ACTION_VERSION, NUM_ACTION_TYPES, ActionType
+from jackdaw.env.action_space import NUM_ACTION_TYPES, ActionType
 
 from rl import dataset
-from rl.legal import selections
-from rl.model import (
-    ADDED, PLAY, Policy, Prepared, _TYPE_LIST, item_tokens, on, play_tensors, widen_inputs,
-)
+from rl.model import PLAY, Heads, Policy, Prepared, heads, save_model
 
 DATA = Path(__file__).resolve().parent / "data"
 HELDOUT = DATA / "heldout_seeds.txt"
@@ -68,49 +64,15 @@ def split(ex: dataset.Examples, n_games: int = 0):
     return np.flatnonzero(in_train[game] & usable), np.flatnonzero(in_held[game] & usable), len(train_games)
 
 
-def heads(model: Policy, prep: Prepared, idx: np.ndarray) -> dict:
-    """Every head's scores for a batch, with the bot's choice as the label. The item and
-    card heads are asked about the bot's own action type and item."""
-    dev = model.device
-    t = prep.tokens(idx, dev)
-    run, tokens = model.encode(t)
-    types = prep.act_type[idx]
-    out = {"type": (model.type_logits(run, t["type_mask"]), on(dev, types)),
-           "type_mask": t["type_mask"], "value": model.value(run)}
-    entities = prep.act_entity[idx]
-    position = np.full(len(idx), -1, np.int64)
-    rows = np.flatnonzero((_TYPE_LIST[types] >= 0) & (entities >= 0))
-    if len(rows):
-        mask = on(dev, prep.entity_mask(idx[rows], types[rows], tokens.shape[1]))
-        position[rows] = prep.entity_base(idx[rows], types[rows]) + entities[rows]
-        logits = model.entity_logits(run[rows], tokens[rows], on(dev, types[rows]), mask)
-        out["item"] = (rows, logits, on(dev, position[rows]), mask)
-    out["sets"] = []
-    chosen = np.flatnonzero(prep.act_cards[idx] != 0)
-    for group, subsets, legal in selections(prep, idx, chosen, types, entities):
-        n = subsets.member.shape[1]
-        legal_t = on(dev, legal)
-        logits = model.set_logits(
-            run[group], tokens[group, :n], on(dev, types[group]),
-            item_tokens(tokens, group, position[group]), subsets, legal_t,
-            play_tensors(prep, idx[group], types[group], subsets, dev),
-        )
-        label = np.array([subsets.index[int(b)] for b in prep.act_cards[idx[group]]])
-        if not legal[np.arange(len(group)), label].all():
-            raise ValueError("a stored card selection is not among the legal ones")
-        out["sets"].append((group, logits, on(dev, label), legal_t))
-    return out
-
-
-def loss_of(out: dict) -> torch.Tensor:
-    loss = F.cross_entropy(*out["type"])
-    if "item" in out:
-        _, logits, label, _ = out["item"]
+def loss_of(out: Heads) -> torch.Tensor:
+    loss = F.cross_entropy(*out.type)
+    if out.item is not None:
+        _, logits, label, _ = out.item
         loss = loss + F.cross_entropy(logits, label)
-    if out["sets"]:
-        total = sum(len(g) for g, *_ in out["sets"])
+    if out.sets:
+        total = sum(len(g) for g, *_ in out.sets)
         loss = loss + sum(
-            F.cross_entropy(logits, label, reduction="sum") for _, logits, label, _ in out["sets"]
+            F.cross_entropy(logits, label, reduction="sum") for _, logits, label, _ in out.sets
         ) / total
     return loss
 
@@ -139,25 +101,25 @@ def measure(model: Policy, prep: Prepared, idx: np.ndarray, prior: np.ndarray,
     for at in range(0, len(idx), batch):
         b = idx[at:at + batch]
         out = heads(model, prep, b)
-        logits, label = out["type"]
+        logits, label = out.type
         right = logits.argmax(-1) == label
-        open_ = out["type_mask"].sum(-1) > 1
+        open_ = out.type_mask.sum(-1) > 1
         tally.add("loss_sum", float(loss_of(out)) * len(b))
         tally.add("examples", len(b))
         tally.add("type_open", open_.sum())
         tally.add("type_right", (right & open_).sum())
-        common = prior_t.masked_fill(~out["type_mask"], -1).argmax(-1)
+        common = prior_t.masked_fill(~out.type_mask, -1).argmax(-1)
         tally.add("type_common_right", ((common == label) & open_).sum())
         whole = right.clone()
-        if "item" in out:
-            rows, logits, label, mask = out["item"]
+        if out.item is not None:
+            rows, logits, label, mask = out.item
             right_i = logits.argmax(-1) == label
             open_i = mask.sum(-1) > 1
             tally.add("item_open", open_i.sum())
             tally.add("item_right", (right_i & open_i).sum())
             tally.add("item_first_right", ((mask.float().argmax(-1) == label) & open_i).sum())
             whole[rows] &= right_i
-        for rows, logits, label, legal in out["sets"]:
+        for rows, logits, label, legal in out.sets:
             right_s = logits.argmax(-1) == label
             open_s = legal.sum(-1) > 1
             tally.add("cards_open", open_s.sum())
@@ -199,33 +161,6 @@ def report(tally: Tally) -> dict:
         },
     }
     return out
-
-
-def save_model(path: Path, model: Policy, config: dict, meta: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    torch.save({
-        "state": {k: v.cpu() for k, v in model.state_dict().items()}, "config": config, "meta": meta,
-        "jackdaw": importlib.metadata.version("jackdaw"), "action_version": ACTION_VERSION,
-    }, path)
-
-
-def load_model(path: str | Path) -> tuple[Policy, dict]:
-    """A saved policy, checked against the simulator and action space installed here."""
-    saved = torch.load(path, weights_only=False, map_location="cpu")
-    here = (importlib.metadata.version("jackdaw"), ACTION_VERSION)
-    if (saved["jackdaw"], saved["action_version"]) != here:
-        raise ValueError(f"{path} was trained on jackdaw {saved['jackdaw']} action version "
-                         f"{saved['action_version']}; this is {here}")
-    model = Policy(**saved["config"])
-    # A policy trained only to copy the bot has no value head; it starts untrained. A
-    # policy saved before the network's later parts (ADDED) keeps their zero start.
-    missing, unexpected = model.load_state_dict(widen_inputs(saved["state"]), strict=False)
-    if unexpected or any(not k.startswith(("value_head.", *ADDED)) for k in missing):
-        raise ValueError(f"{path} does not fit this network: missing {missing}, "
-                         f"unexpected {unexpected}")
-    model.config = dict(saved["config"])
-    model.eval()
-    return model, saved["meta"]
 
 
 def say(line: str) -> None:
@@ -311,8 +246,7 @@ def main() -> int:
 
     def checkpoint(model: Policy, step: int) -> None:
         if args.name:
-            save_model(out / f"{args.name}.pt", model, config,
-                       {"training games": n_games, "steps": step})
+            save_model(out / f"{args.name}.pt", model, {"training games": n_games, "steps": step})
 
     model, prior, history = train(prep, train_idx, held_idx, steps=steps, batch=args.batch,
                                   lr=args.lr, config=config, seconds=args.seconds,
@@ -323,7 +257,7 @@ def main() -> int:
     result["history"] = history
     print(json.dumps({k: v for k, v in result.items() if k != "history"}, indent=2))
     if args.name:
-        save_model(out / f"{args.name}.pt", model, config,
+        save_model(out / f"{args.name}.pt", model,
                    {"training games": n_games, "steps": history[-1]["step"] if history else 0})
         (out / f"{args.name}.json").write_text(json.dumps(result, indent=2))
         print(f"saved {out / (args.name + '.pt')}")

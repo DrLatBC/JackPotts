@@ -12,21 +12,32 @@ takes it:
   item list's tokens;
 - the hand cards it selects, by scoring every legal set of cards as a whole.
 
-``Prepared`` holds a set of examples in the layout the network batches from,
-``choose`` picks the most likely legal action for each example, and ``weigh`` shows
-what the model weighed at one decision point.
+``Prepared`` holds a set of examples in the layout the network batches from. Every move's
+log-probability comes from one walk of the three heads (``Heads``), whether the policy
+picks the move or is given it:
+
+- playing: ``act`` (the likeliest move, or one drawn with a seeded generator), ``choose``,
+  ``complete`` (a given move, what it leaves out filled in) and ``weigh`` (what the model
+  weighed at one decision point);
+- learning: ``heads`` (each head's scores against the stored move, for imitation) and
+  ``scored`` (the stored move's log-probability, entropy and value, for PPO).
+
+``save_model``, ``load_model``, ``save_optimizer`` and ``load_optimizer`` keep checkpoints;
+a checkpoint saved before the network gained inputs or parts loads widened with zeros.
 """
 
 from __future__ import annotations
 
 import copy
+import importlib.metadata
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
 from torch import nn
 
-from jackdaw.env.action_space import NUM_ACTION_TYPES, ActionType
+from jackdaw.env.action_space import ACTION_VERSION, NUM_ACTION_TYPES, ActionType
 from jackdaw.env.game_spec import FactoredAction
 from jackdaw.env.observation import (
     D_CONSUMABLE,
@@ -37,7 +48,7 @@ from jackdaw.env.observation import (
     NUM_CENTER_KEYS,
 )
 
-from rl.dataset import D_GLOB_EXTRA, Examples, bits_to_cards
+from rl.dataset import D_GLOB_EXTRA, Examples, bits_to_cards, cards_to_bits
 from rl.legal import MAX_SELECT, Asked, Subsets, selections
 from rl.text import D_TEXT, table as text_table
 from rl.features import (
@@ -274,6 +285,8 @@ class Policy(nn.Module):
     def __init__(self, width: int = 128, layers: int = 2, heads: int = 4, dropout: float = 0.0):
         super().__init__()
         self.width = width
+        self.config = {"width": width, "layers": layers, "heads": heads, "dropout": dropout}
+        """What ``Policy(**config)`` builds this network again from; saved with it."""
         self.run_in = nn.Sequential(nn.Linear(D_RUN, width), nn.ReLU(), nn.Linear(width, width))
         self.token_in = nn.Linear(D_TOKEN, width)
         sizes = (6, NUM_CENTER_KEYS + 1, 15, 5, 9, 5, 5)
@@ -397,6 +410,47 @@ def widen_optimizer_state(saved: dict, opt: torch.optim.Optimizer) -> dict:
     return {"state": state, "param_groups": [group]}
 
 
+def save_model(path: Path, model: Policy, meta: dict) -> None:
+    """Save a policy with its settings, ``meta`` and the simulator and action space it
+    plays (``load_model`` refuses it under others)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({
+        "state": {k: v.cpu() for k, v in model.state_dict().items()}, "config": model.config,
+        "meta": meta, "jackdaw": importlib.metadata.version("jackdaw"),
+        "action_version": ACTION_VERSION,
+    }, path)
+
+
+def load_model(path: str | Path) -> tuple[Policy, dict]:
+    """A saved policy on the CPU, ready to play, and its meta; checked against the
+    simulator and action space installed here."""
+    saved = torch.load(path, weights_only=False, map_location="cpu")
+    here = (importlib.metadata.version("jackdaw"), ACTION_VERSION)
+    if (saved["jackdaw"], saved["action_version"]) != here:
+        raise ValueError(f"{path} was trained on jackdaw {saved['jackdaw']} action version "
+                         f"{saved['action_version']}; this is {here}")
+    model = Policy(**saved["config"])
+    # A policy trained only to copy the bot has no value head; it starts untrained. A
+    # policy saved before the network's later parts (ADDED) keeps their zero start.
+    missing, unexpected = model.load_state_dict(widen_inputs(saved["state"]), strict=False)
+    if unexpected or any(not k.startswith(("value_head.", *ADDED)) for k in missing):
+        raise ValueError(f"{path} does not fit this network: missing {missing}, "
+                         f"unexpected {unexpected}")
+    model.eval()
+    return model, saved["meta"]
+
+
+def save_optimizer(path: Path, opt: torch.optim.Optimizer) -> None:
+    torch.save(opt.state_dict(), path)
+
+
+def load_optimizer(path: Path, opt: torch.optim.Optimizer) -> None:
+    """Load a saved optimizer state into ``opt``, on its parameters' device, widened to
+    fit when it was saved before the network gained parameters."""
+    device = opt.param_groups[0]["params"][0].device
+    opt.load_state_dict(widen_optimizer_state(torch.load(path, map_location=device), opt))
+
+
 def play_tensors(prep: Prepared, examples: np.ndarray, types: np.ndarray, subsets: Subsets,
                  device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """``Prepared.play_inputs`` for a group of examples, on ``device``: the kernel's
@@ -417,20 +471,165 @@ def on(device: torch.device, a: np.ndarray) -> torch.Tensor:
     return torch.from_numpy(np.ascontiguousarray(a)).to(device)
 
 
-def _pick(logits: torch.Tensor, generator: torch.Generator | None) -> tuple[np.ndarray, torch.Tensor]:
-    """Per row, the top choice, or one drawn in proportion to its probability when a
-    ``generator`` is given; with the chosen entry's log-probability. Draws happen on the
-    CPU, where the generator lives, so a seeded run draws alike on every device."""
+def _choose(logits: torch.Tensor, generator: torch.Generator | None) -> torch.Tensor:
+    """Per row, the top choice, or with a ``generator`` one drawn in proportion to its
+    probability. Draws happen on the CPU, where the generator lives, so a seeded run
+    draws alike on every device."""
     if generator is None:
-        chosen = logits.argmax(-1)
-    else:
-        probs = torch.softmax(logits, -1).cpu()
-        chosen = torch.multinomial(probs, 1, generator=generator).squeeze(-1).to(logits.device)
-    return chosen.cpu().numpy(), _taken(logits, chosen)
+        return logits.argmax(-1)
+    probs = torch.softmax(logits, -1).cpu()
+    return torch.multinomial(probs, 1, generator=generator).squeeze(-1).to(logits.device)
+
+
+def _given_or_chosen(logits: torch.Tensor, given: np.ndarray,
+                     generator: torch.Generator | None) -> torch.Tensor:
+    """Per row, ``given`` where it is 0 or more, else ``_choose``'s pick."""
+    need = given < 0
+    if need.all():
+        return _choose(logits, generator)
+    chosen = on(logits.device, given)
+    if need.any():
+        rows = on(logits.device, np.flatnonzero(need))
+        chosen[rows] = _choose(logits[rows], generator)
+    return chosen
 
 
 def _taken(logits: torch.Tensor, chosen: torch.Tensor) -> torch.Tensor:
     return torch.log_softmax(logits, -1).gather(-1, chosen.to(logits.device)[:, None]).squeeze(-1)
+
+
+def _entropy(logits: torch.Tensor) -> torch.Tensor:
+    # Illegal choices have -inf logits; their log-probability is replaced before the
+    # product so neither the value nor its gradient meets 0 x inf.
+    logp = torch.log_softmax(logits, -1)
+    safe = torch.where(torch.isfinite(logp), logp, torch.zeros_like(logp))
+    return -(safe.exp() * safe).masked_fill(~torch.isfinite(logp), 0.0).sum(-1)
+
+
+@dataclass
+class Heads:
+    """One pass of a batch through the three heads: each head's scores and the choice
+    taken there, picked by the policy or given."""
+
+    type: tuple[torch.Tensor, torch.Tensor]
+    """The type head's scores and each row's type."""
+    type_mask: torch.Tensor
+    item: tuple[np.ndarray, torch.Tensor, torch.Tensor, torch.Tensor] | None
+    """For the rows whose type points at an item: those rows, their scores over the
+    tokens, the token taken and the legal tokens. None when no row points."""
+    sets: list[tuple[np.ndarray, torch.Tensor, torch.Tensor, torch.Tensor]]
+    """Per hand size among the rows that select cards: those rows, their scores over the
+    selections (``Subsets``), the selection taken and the legal selections."""
+    value: torch.Tensor
+    """The value head, divided by ``VALUE_SCALE`` as the network gives it."""
+    types: np.ndarray
+    entities: np.ndarray
+    """Per row, the item taken (-1 for none)."""
+    cards: dict[int, int]
+    """Per row that selects cards, the selection taken as bits."""
+
+    def logp(self, with_type: bool = True) -> torch.Tensor:
+        """Per row, the log-probability of the whole move taken, or of its item and cards
+        given its type."""
+        logits, chosen = self.type
+        logp = _taken(logits, chosen) if with_type else logits.new_zeros(len(chosen))
+        for rows, logits, chosen, _ in self._after_type():
+            logp = logp.index_add(0, torch.as_tensor(rows, device=logp.device), _taken(logits, chosen))
+        return logp
+
+    def logp_and_entropy(self) -> tuple[torch.Tensor, torch.Tensor]:
+        """Per row, the whole move's log-probability and the entropy of each choice it
+        went through, summed."""
+        logits, chosen = self.type
+        logp, ent = _taken(logits, chosen), _entropy(logits)
+        for rows, logits, chosen, _ in self._after_type():
+            rows = torch.as_tensor(rows, device=logp.device)
+            logp = logp.index_add(0, rows, _taken(logits, chosen))
+            ent = ent.index_add(0, rows, _entropy(logits))
+        return logp, ent
+
+    def _after_type(self) -> list[tuple]:
+        return ([self.item] if self.item is not None else []) + self.sets
+
+    def actions(self) -> list[FactoredAction]:
+        return [
+            FactoredAction(
+                action_type=int(self.types[row]),
+                card_target=bits_to_cards(self.cards[row]) if row in self.cards else None,
+                entity_target=None if self.entities[row] < 0 else int(self.entities[row]),
+            )
+            for row in range(len(self.types))
+        ]
+
+
+def _heads(model: Policy, prep: Prepared, idx: np.ndarray, run, tokens, type_mask, *,
+           types: np.ndarray | None = None, entities: np.ndarray | None = None,
+           cards: np.ndarray | None = None, generator: torch.Generator | None = None,
+           fill: bool = True) -> Heads:
+    """Walk the heads for the examples ``idx`` (encoded as ``run`` and ``tokens``): the
+    type, then the item it points at, then the cards. ``types``, ``entities`` (-1: none)
+    and ``cards`` (bits, 0: none) give choices; with ``fill`` every choice not given is
+    the policy's (the likeliest, or drawn with a ``generator``), without it a head is
+    asked only about the rows that give its choice."""
+    dev = run.device
+    n = len(idx)
+    type_logits = model.type_logits(run, type_mask)
+    # Taken before the other heads: the gradients reaching ``run`` sum in the order its
+    # uses are built, and PPO's update matches its saved numbers only in this order.
+    value = model.value(run)
+    chosen_types = (_choose(type_logits, generator) if types is None
+                    else on(dev, np.asarray(types, np.int64)))
+    types = chosen_types.cpu().numpy() if types is None else np.asarray(types, np.int64)
+    given_entities = np.full(n, -1, np.int64) if entities is None else np.asarray(entities, np.int64)
+    given_cards = np.zeros(n, np.int64) if cards is None else np.asarray(cards, np.int64)
+
+    out_entities = np.full(n, -1, np.int64)
+    position = np.full(n, -1, np.int64)
+    item = None
+    points = _TYPE_LIST[types] >= 0
+    rows = np.flatnonzero(points if fill else points & (given_entities >= 0))
+    if len(rows):
+        mask = prep.entity_mask(idx[rows], types[rows], tokens.shape[1])
+        if fill and not mask.any(1).all():
+            raise RuntimeError("an action type is legal but none of its items is")
+        mask_t = on(dev, mask)
+        logits = model.entity_logits(run[rows], tokens[rows], on(dev, types[rows]), mask_t)
+        base = prep.entity_base(idx[rows], types[rows])
+        given = np.where(given_entities[rows] >= 0, base + given_entities[rows], -1)
+        chosen = _given_or_chosen(logits, given, generator)
+        position[rows] = chosen.cpu().numpy()
+        out_entities[rows] = position[rows] - base
+        item = (rows, logits, chosen, mask_t)
+
+    sets, out_cards = [], {}
+    asked = np.arange(n) if fill else np.flatnonzero(given_cards != 0)
+    for group, subsets, legal in selections(prep, idx, asked, types, out_entities):
+        if fill and not legal.any(1).all():
+            raise RuntimeError("an action selects cards but no selection is legal")
+        n_cards = subsets.member.shape[1]
+        legal_t = on(dev, legal)
+        logits = model.set_logits(
+            run[group], tokens[group, :n_cards], on(dev, types[group]),
+            item_tokens(tokens, group, position[group]), subsets, legal_t,
+            play_tensors(prep, idx[group], types[group], subsets, dev),
+        )
+        bits = given_cards[group]
+        given = np.array([subsets.index[int(b)] if b else -1 for b in bits], np.int64)
+        has = given >= 0
+        if not legal[np.flatnonzero(has), given[has]].all():
+            raise ValueError("a given card selection is not among the legal ones")
+        chosen = _given_or_chosen(logits, given, generator)
+        for row, k in zip(group, chosen.cpu().numpy()):
+            out_cards[int(row)] = int(subsets.bits[k])
+        sets.append((group, logits, chosen, legal_t))
+    return Heads(type=(type_logits, chosen_types), type_mask=type_mask, item=item, sets=sets,
+                 value=value, types=types, entities=out_entities, cards=out_cards)
+
+
+def _encoded(model: Policy, prep: Prepared, idx: np.ndarray):
+    t = prep.tokens(idx, model.device)
+    run, tokens = model.encode(t)
+    return run, tokens, t["type_mask"]
 
 
 @torch.no_grad()
@@ -441,67 +640,36 @@ def act(model: Policy, prep: Prepared, idx: np.ndarray | None = None,
     from the policy. Returns the actions, their log-probabilities and the value in
     points."""
     idx = np.arange(prep.n) if idx is None else idx
-    t = prep.tokens(idx, model.device)
-    run, tokens = model.encode(t)
-    types, logp = _pick(model.type_logits(run, t["type_mask"]), generator)
-    actions, logp = _complete(model, prep, idx, run, tokens, types, logp, generator)
-    return actions, logp.cpu().numpy(), model.value(run).cpu().numpy() * VALUE_SCALE
+    h = _heads(model, prep, idx, *_encoded(model, prep, idx), generator=generator)
+    return h.actions(), h.logp().cpu().numpy(), h.value.cpu().numpy() * VALUE_SCALE
 
 
-def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray,
-              logp: torch.Tensor, generator: torch.Generator | None,
-              fixed: list[FactoredAction] | None = None):
-    """Each row's action of type ``types[row]``: its item, then its cards. ``logp`` comes
-    in as the types' log-probabilities and goes out as the whole actions'. With ``fixed``,
-    each row's item, and its cards where the fixed move gives them, are that move's."""
-    dev = run.device
-    entities = np.full(len(idx), -1, np.int64)
-    position = np.full(len(idx), -1, np.int64)
-    rows = np.flatnonzero(_TYPE_LIST[types] >= 0)
-    if len(rows):
-        mask = prep.entity_mask(idx[rows], types[rows], tokens.shape[1])
-        if not mask.any(1).all():
-            raise RuntimeError("an action type is legal but none of its items is")
-        logits = model.entity_logits(run[rows], tokens[rows], on(dev, types[rows]), on(dev, mask))
-        base = prep.entity_base(idx[rows], types[rows])
-        if fixed is None:
-            position[rows], item_logp = _pick(logits, generator)
-        else:
-            position[rows] = base + np.array([fixed[r].entity_target for r in rows], np.int64)
-            item_logp = _taken(logits, torch.from_numpy(position[rows]))
-        logp[on(dev, rows)] += item_logp
-        entities[rows] = position[rows] - base
-    cards: dict[int, tuple[int, ...]] = {}
-    every = np.arange(len(idx))
-    for group, subsets, legal in selections(prep, idx, every, types, entities):
-        if not legal.any(1).all():
-            raise RuntimeError("an action selects cards but no selection is legal")
-        n = subsets.member.shape[1]
-        logits = model.set_logits(
-            run[group], tokens[group, :n], on(dev, types[group]),
-            item_tokens(tokens, group, position[group]), subsets, on(dev, legal),
-            play_tensors(prep, idx[group], types[group], subsets, dev),
-        )
-        chosen, set_logp = _pick(logits, generator)
-        given = [k for k, row in enumerate(group)
-                 if fixed is not None and fixed[row].card_target is not None]
-        if given:
-            bits = subsets.bits.tolist()
-            for k in given:
-                chosen[k] = bits.index(sum(1 << c for c in fixed[group[k]].card_target))
-            set_logp = _taken(logits, torch.from_numpy(chosen))
-        logp[on(dev, group)] += set_logp
-        for row, best in zip(group, chosen):
-            cards[int(row)] = bits_to_cards(int(subsets.bits[best]))
-    actions = [
-        FactoredAction(
-            action_type=int(types[row]),
-            card_target=cards.get(row),
-            entity_target=None if entities[row] < 0 else int(entities[row]),
-        )
-        for row in range(len(idx))
-    ]
-    return actions, logp
+@torch.no_grad()
+def complete(model: Policy, prep: Prepared, idx: np.ndarray,
+             moves: list[FactoredAction]) -> tuple[list[FactoredAction], np.ndarray]:
+    """Per example ``idx[row]``, the move ``moves[row]`` with what it leaves out filled in
+    with the policy's likeliest choice: its item when it gives only a type, its cards
+    when it needs some and gives none. With the whole move's log-probability."""
+    h = _heads(model, prep, idx, *_encoded(model, prep, idx),
+               types=np.array([m.action_type for m in moves], np.int64),
+               entities=np.array([-1 if m.entity_target is None else m.entity_target
+                                  for m in moves], np.int64),
+               cards=np.array([cards_to_bits(m.card_target) for m in moves], np.int64))
+    return h.actions(), h.logp().cpu().numpy()
+
+
+def heads(model: Policy, prep: Prepared, idx: np.ndarray) -> Heads:
+    """Every head's scores for a batch, asked about the stored move: its type, its item
+    and its cards."""
+    return _heads(model, prep, idx, *_encoded(model, prep, idx), types=prep.act_type[idx],
+                  entities=prep.act_entity[idx], cards=prep.act_cards[idx], fill=False)
+
+
+def scored(model: Policy, prep: Prepared, idx: np.ndarray):
+    """Per example: the log-probability of its stored move, the entropy of the choices
+    that move went through, and the value (divided by ``VALUE_SCALE``)."""
+    h = heads(model, prep, idx)
+    return *h.logp_and_entropy(), h.value
 
 
 @dataclass
@@ -521,34 +689,19 @@ class Weighed:
 def weigh(model: Policy, prep: Prepared, i: int = 0, top: int = 3) -> Weighed:
     """Example ``i`` as the model weighs it, with the options of its ``top`` likeliest
     action types."""
-    t = prep.tokens(np.array([i]), model.device)
-    run, tokens = model.encode(t)
-    type_logp = torch.log_softmax(model.type_logits(run, t["type_mask"]), -1)[0]
+    run, tokens, type_mask = _encoded(model, prep, np.array([i]))
+    type_logp = torch.log_softmax(model.type_logits(run, type_mask), -1)[0]
     probs = type_logp.exp().cpu()
     order = torch.argsort(probs, descending=True, stable=True)
     order = order[probs[order] > 0][:top].numpy()
     k = len(order)
-    actions, logp = _complete(model, prep, np.full(k, i), run.expand(k, -1),
-                              tokens.expand(k, -1, -1), order, run.new_zeros(k), None)
+    h = _heads(model, prep, np.full(k, i), run.expand(k, -1), tokens.expand(k, -1, -1),
+               type_mask.expand(k, -1), types=order)
     return Weighed(
         value=float(model.value(run)[0]) * VALUE_SCALE,
         types={int(ty): float(probs[ty]) for ty in torch.nonzero(probs > 0).flatten()},
-        options=[(a, float(p)) for a, p in zip(actions, logp.exp())],
+        options=[(a, float(p)) for a, p in zip(h.actions(), h.logp(with_type=False).exp())],
     )
-
-
-@torch.no_grad()
-def complete(model: Policy, prep: Prepared, idx: np.ndarray,
-             moves: list[FactoredAction]) -> tuple[list[FactoredAction], np.ndarray]:
-    """Per example ``idx[row]``, the move ``moves[row]`` with its cards filled in where it
-    gives none and needs some (the policy's likeliest), and the whole move's
-    log-probability."""
-    t = prep.tokens(idx, model.device)
-    run, tokens = model.encode(t)
-    types = np.array([m.action_type for m in moves], np.int64)
-    logp = _taken(model.type_logits(run, t["type_mask"]), torch.from_numpy(types))
-    actions, logp = _complete(model, prep, idx, run, tokens, types, logp, None, fixed=moves)
-    return actions, logp.cpu().numpy()
 
 
 def choose(model: Policy, prep: Prepared, idx: np.ndarray | None = None) -> list[FactoredAction]:

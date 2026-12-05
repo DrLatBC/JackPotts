@@ -11,12 +11,16 @@ import pytest
 import torch
 from jackdaw.engine.data import load
 from jackdaw.env.action_space import ActionType
+from jackdaw.env.game_spec import FactoredAction
 
 from rl import dataset
 from rl.evaluate import play, playstyle, score_over_target, summary
 from rl.table import DECK, STAKE
-from rl.model import Policy, Prepared, choose
-from rl.train import heads, load_model, loss_of, measure, report, train
+from rl.model import (
+    ADDED, Policy, Prepared, act, choose, complete, heads, load_model, load_optimizer,
+    save_model, save_optimizer, scored,
+)
+from rl.train import loss_of, measure, report, train
 
 KEYS = [""] + sorted(load("centers"))
 
@@ -63,12 +67,70 @@ def test_buy_labels_point_at_the_right_token(prep, shard):
 def test_every_stored_action_is_among_the_choices_the_heads_score(prep, model):
     with torch.no_grad():
         out = heads(model, prep, np.arange(prep.n))  # raises if a stored selection is illegal
-    logits, label = out["type"]
+    logits, label = out.type
     assert torch.isfinite(logits[torch.arange(len(label)), label]).all()
-    _, logits, label, _ = out["item"]
+    _, logits, label, _ = out.item
     assert torch.isfinite(logits[torch.arange(len(label)), label]).all()
-    assert sum(len(g) for g, *_ in out["sets"]) == int((prep.act_cards != 0).sum())
+    assert sum(len(g) for g, *_ in out.sets) == int((prep.act_cards != 0).sum())
     assert torch.isfinite(loss_of(out))
+
+
+def test_a_given_move_is_filled_in_with_the_policys_likeliest_choices(prep, model):
+    idx = np.arange(prep.n)
+    greedy, logp, _ = act(model, prep, idx)
+    for given in (
+        [FactoredAction(m.action_type) for m in greedy],
+        [FactoredAction(m.action_type, entity_target=m.entity_target) for m in greedy],
+        greedy,
+    ):
+        filled, filled_logp = complete(model, prep, idx, given)
+        assert filled == greedy
+        assert np.array_equal(filled_logp, logp)
+
+
+def test_a_moves_log_probability_is_the_same_given_or_stored(prep, model):
+    stored = [prep.ex.action(i) for i in range(prep.n)]
+    _, given = complete(model, prep, np.arange(prep.n), stored)
+    with torch.no_grad():
+        logp, entropy, _ = scored(model, prep, np.arange(prep.n))
+    assert np.allclose(given, logp.numpy(), atol=1e-5)
+    assert (entropy.numpy() >= -1e-6).all()
+
+
+def test_a_saved_policy_loads_with_its_settings_and_plays_as_saved(prep, tmp_path):
+    torch.manual_seed(1)
+    policy = Policy(width=32, layers=1, heads=2).eval()
+    save_model(tmp_path / "p.pt", policy, {"steps": 7})
+    loaded, meta = load_model(tmp_path / "p.pt")
+    assert meta == {"steps": 7}
+    assert loaded.config == {"width": 32, "layers": 1, "heads": 2, "dropout": 0.0}
+    a, b = act(policy, prep), act(loaded, prep)
+    assert a[0] == b[0] and np.array_equal(a[1], b[1]) and np.array_equal(a[2], b[2])
+
+
+def test_a_checkpoint_saved_before_the_networks_later_parts_loads_and_plays_as_saved(prep, tmp_path):
+    torch.manual_seed(2)
+    policy = Policy(width=32, layers=1).eval()
+    save_model(tmp_path / "p.pt", policy, {})
+    saved = torch.load(tmp_path / "p.pt", weights_only=False)
+    saved["config"] = {"width": 32, "layers": 1}
+    saved["state"] = {k: v for k, v in saved["state"].items() if not k.startswith(ADDED)}
+    torch.save(saved, tmp_path / "old.pt")
+    loaded, _ = load_model(tmp_path / "old.pt")
+    assert act(loaded, prep)[0] == act(policy, prep)[0]
+
+
+def test_an_optimizer_saved_and_loaded_carries_its_moments(prep, tmp_path):
+    policy = Policy(width=32, layers=1)
+    opt = torch.optim.Adam(policy.parameters(), lr=1e-3)
+    scored(policy, prep, np.arange(64))[0].sum().backward()
+    opt.step()
+    save_optimizer(tmp_path / "optim.pt", opt)
+    again = torch.optim.Adam(policy.parameters(), lr=1e-3)
+    load_optimizer(tmp_path / "optim.pt", again)
+    for p in policy.parameters():
+        if p in opt.state:
+            assert torch.equal(opt.state[p]["exp_avg"], again.state[p]["exp_avg"])
 
 
 def test_chosen_actions_are_legal(prep, model, shard):

@@ -38,10 +38,9 @@ from jackdaw.env.balatro_env import _rust_view
 
 from rl import dataset, legal
 from rl.features import CONSUMABLE, ENTITY_LIST, HAND, JOKER, MAX_FREE_MOVES, PACK, SHOP, View, view_from
-from rl.model import Prepared, weigh
+from rl.model import Prepared, load_model, weigh
 from rl.ordering import put_in_order
 from rl.table import final_ante
-from rl.train import load_model
 from balatro_bot import jobs  # noqa: E402
 from fork_view import strip  # noqa: E402
 

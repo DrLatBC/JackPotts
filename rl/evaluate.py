@@ -23,10 +23,10 @@ from jackdaw.env.action_space import ActionType
 from jackdaw.env.rewards import Transition
 
 from rl import dataset
-from rl.model import Policy, Prepared, choose
+from rl.model import Policy, Prepared, choose, load_model
 from rl.playback import read_seeds
 from rl.table import DECK, MAX_STEPS, STAKE, Table, final_ante
-from rl.train import HELDOUT, load_model
+from rl.train import HELDOUT
 
 DATA = Path(__file__).resolve().parent / "data"
 ROOT = Path(__file__).resolve().parents[1]

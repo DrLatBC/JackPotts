@@ -73,7 +73,6 @@ def test_parallel_same_seed_play_keeps_each_seeds_plays_together():
     from rl.parallel import ParallelSelfPlay
     torch.manual_seed(0)
     net = Policy(width=16, layers=1).eval()
-    net.config = {"width": 16, "layers": 1}
     games = ParallelSelfPlay("test-parallel-seeds", workers=2, first=5, max_steps=40)
     try:
         played = games.whole_games(net, 8, parallel=8, repeat=4)
@@ -95,7 +94,6 @@ def test_split_evaluation_plays_the_same_games_as_one_process():
     from rl.parallel import play_split
     torch.manual_seed(0)
     net = Policy(width=16, layers=1).eval()
-    net.config = {"width": 16, "layers": 1}
     games = [(eval_seed(i), DECK, STAKE) for i in range(1, 7)]
     one = play(net, games, max_steps=60)
     split = play_split(net, games, 3, max_steps=60)

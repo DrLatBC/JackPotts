@@ -46,7 +46,7 @@ from jackdaw.env.action_space import ActionType
 from jackdaw.env.game_spec import FactoredAction
 
 from rl import dataset, starts
-from rl.model import DISCARD, PICK, PLAY, Policy, Prepared, _complete, act, complete
+from rl.model import DISCARD, PICK, PLAY, Policy, Prepared, act, complete
 from rl.selfplay import train_seed
 from rl.table import DECK, MAX_STEPS, STAKE, Reward, Table
 
@@ -222,13 +222,7 @@ class BranchPlay:
                 types.append(pick)
         if not rows:
             return {}
-        idx, types = np.asarray(rows), np.asarray(types)
-        with torch.no_grad():
-            t = prep.tokens(idx, model.device)
-            run, tokens = model.encode(t)
-            logp = torch.log_softmax(model.type_logits(run, t["type_mask"]), -1)
-            logp = logp[torch.arange(len(idx), device=logp.device), torch.from_numpy(types).to(logp.device)]
-            moves, logp = _complete(model, prep, idx, run, tokens, types, logp, None)
+        moves, logp = complete(model, prep, np.asarray(rows), [FactoredAction(ty) for ty in types])
         return {k: (move, float(lp)) for k, move, lp in zip(rows, moves, logp)}
 
     def _sealed(self, model: Policy, prep: Prepared, greedy, taken: set[int]) -> dict:
