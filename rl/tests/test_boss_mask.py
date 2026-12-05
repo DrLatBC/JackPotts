@@ -1,5 +1,5 @@
 """The boss-rule mask: plays The Eye or The Mouth would score 0 are never offered to the
-model while another play still scores."""
+model while another play still scores. The Psychic's are in ``test_legal.py``."""
 
 from __future__ import annotations
 
@@ -12,7 +12,8 @@ from jackdaw.env.action_space import ActionType
 from rl import dataset
 from rl.dataset import bits_to_cards
 from rl.features import view_of
-from rl.model import Policy, Prepared, act, choose, set_groups
+from rl.legal import card_sets, selections
+from rl.model import Policy, Prepared, act, choose
 
 
 def boss_game(boss: str) -> Game:
@@ -33,7 +34,7 @@ def legal_plays(view) -> list[int]:
     prep = Prepared(dataset.examples_of([view]))
     idx = np.zeros(1, np.int64)
     types = np.array([int(ActionType.PlayHand)])
-    (_, subsets, legal), = set_groups(prep, idx, np.zeros(1, np.int64), types, np.full(1, -1))
+    (_, subsets, legal), = selections(prep, idx, np.zeros(1, np.int64), types, np.full(1, -1))
     return [int(b) for b in subsets.bits[legal[0]]]
 
 
@@ -73,7 +74,7 @@ def test_when_every_play_scores_zero_none_is_masked():
     game.debug_set_hand(ids)
     view = view_of(game)
     assert view.zeroed == ()
-    assert len(legal_plays(view)) == len(view.legal_card_sets(int(ActionType.PlayHand), None))
+    assert len(legal_plays(view)) == len(card_sets(view, int(ActionType.PlayHand), None))
 
 
 def test_a_model_never_plays_a_masked_hand():

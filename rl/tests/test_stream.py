@@ -13,7 +13,7 @@ from jackdaw.bridge import RPCError, SimBackend
 from jackdaw.engine import actions as A
 from jackdaw.env.action_space import ActionType
 
-from rl import stream
+from rl import legal, stream
 from fork_view import augment, strip  # noqa: E402  (on the path once rl.stream is imported)
 from rl.evaluate import play
 from rl.table import DECK, STAKE
@@ -195,7 +195,7 @@ def test_without_takes_refused_moves_out_of_the_mask(tmp_path):
     v = stream.view(p.adapter.game, True)
     select = int(ActionType.SelectBlind)
     assert v.mask.type_mask[select]
-    cut = stream.without(v, {(select, None)})
+    cut = legal.without(v, {(select, None)})
     assert not cut.mask.type_mask[select] and v.mask.type_mask[select]
     assert p.pick(True, {(select, None)}).action_type != select
 

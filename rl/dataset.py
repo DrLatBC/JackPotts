@@ -38,6 +38,9 @@ BELL = 4
 """Cerulean Bell forces a card into the selection."""
 CAPPED = 8
 """Reorder moves beyond the environment's cap come before this action, unseen."""
+BOSS_ZEROED = 16
+"""A play the boss scores 0 while another play scores: the game takes it, the model may
+not make it (``rl.legal``), so imitation training leaves it out."""
 
 # Reorder moves the examples leave out, replayed on the game before the action: a
 # joker or hand card moving one place left.

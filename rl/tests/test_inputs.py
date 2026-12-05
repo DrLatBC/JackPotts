@@ -14,7 +14,8 @@ from rl import dataset
 from rl.features import (
     BOSS_KEYS, D_CARD_EXTRA, ENHANCEMENTS, EDITIONS, HAND_TYPES, RANKS, SEALS, SUITS, view_of,
 )
-from rl.model import Prepared, Subsets
+from rl.legal import Subsets, card_sets
+from rl.model import Prepared
 
 AT_ENH = len(RANKS) * len(SUITS)
 AT_ED = AT_ENH + len(ENHANCEMENTS)
@@ -111,7 +112,7 @@ def test_the_coming_boss_shows_until_it_is_beaten():
 def test_every_legal_play_is_scored_with_the_hand_type_the_game_reads():
     game = playing()
     v = view_of(game)
-    assert len(v.plays) == len(v.legal_card_sets(int(ActionType.PlayHand), None))
+    assert len(v.plays) == len(card_sets(v, int(ActionType.PlayHand), None))
     for row, bits in zip(v.plays, v.play_bits):
         cards = [i for i in range(16) if bits >> i & 1]
         assert HAND_TYPES[int(row[0]) - 1] == game.scoring_cards(cards)[0]

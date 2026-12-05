@@ -15,7 +15,7 @@ from jackdaw.env.action_space import ActionType
 from rl import dataset
 from rl.evaluate import play, playstyle, score_over_target, summary
 from rl.table import DECK, STAKE
-from rl.model import Policy, Prepared, Subsets, choose
+from rl.model import Policy, Prepared, choose
 from rl.train import heads, load_model, loss_of, measure, report, train
 
 KEYS = [""] + sorted(load("centers"))
@@ -30,16 +30,6 @@ def prep(shard) -> Prepared:
 def model() -> Policy:
     torch.manual_seed(0)
     return Policy(width=32, layers=1).eval()
-
-
-def test_subsets_are_every_selection_of_up_to_five_cards():
-    s = Subsets.of(8)
-    assert len(s.bits) == 218 == len(set(s.bits.tolist()))
-    assert s.member.sum(1).tolist() == s.size.tolist()
-    forced = s.legal(np.array([1]), np.array([5]), np.array([0b11111111]), np.array([3]))
-    assert forced.sum() == 1 + 7 + 21 + 35 + 35  # every selection holds card 3
-    some = s.legal(np.array([2]), np.array([2]), np.array([0b00001111]), np.array([-1]))
-    assert some.sum() == 6
 
 
 def test_tokens_follow_the_observation_lists(prep, shard):

@@ -162,6 +162,10 @@ _Avoid_: Live run
 One run being played by the model in Jackdaw: how it started (a seed, a big-starts game or a copy of another table), its moves, its points and its end-of-run row. Self-play, evaluation and branch training all play their games on tables.
 _Avoid_: Slot, line, env, episode
 
+**Boss mask**:
+The plays the model may not make because the boss scores them 0 (The Eye, The Mouth, The Psychic) while another play still scores. The game takes them; the model never makes them, and a bot play among them is left out of imitation training.
+_Avoid_: Zeroed hands, debuff mask
+
 **Mismatch**:
 A hand where the bot's predicted score differs from the score the game reported.
 _Avoid_: Scoring bug, divergence

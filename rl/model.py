@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import copy
 from dataclasses import dataclass
-from itertools import combinations
 
 import numpy as np
 import torch
@@ -39,9 +38,9 @@ from jackdaw.env.observation import (
 )
 
 from rl.dataset import D_GLOB_EXTRA, Examples, bits_to_cards
+from rl.legal import MAX_SELECT, Asked, Subsets, selections
 from rl.text import D_TEXT, table as text_table
 from rl.features import (
-    AURA_ID,
     CONSUMABLE,
     D_CARD_EXTRA,
     D_JOKER_EXTRA,
@@ -58,7 +57,6 @@ from rl.features import (
     SHOP,
 )
 
-MAX_SELECT = 5
 VALUE_SCALE = 8.0
 """The value head predicts points / VALUE_SCALE, so its targets stay near 0 to 2."""
 BEST_HAND = 13
@@ -95,47 +93,6 @@ _TYPE_PART = np.zeros(NUM_ACTION_TYPES, np.int64)
 _TYPE_SLOT = np.zeros(NUM_ACTION_TYPES, np.int64)
 for _t, (_list, _part) in ENTITY_LIST.items():
     _TYPE_LIST[_t], _TYPE_PART[_t], _TYPE_SLOT[_t] = _list, _part, ENTITY_SLOT[_t]
-
-
-class Subsets:
-    """Every selection of 1 to 5 cards from a hand of ``n``, in one fixed order."""
-
-    _cache: dict[int, "Subsets"] = {}
-
-    def __init__(self, n: int) -> None:
-        sets = [c for size in range(1, MAX_SELECT + 1) for c in combinations(range(n), size)]
-        self.member = np.zeros((len(sets), n), np.float32)
-        self.bits = np.zeros(len(sets), np.int64)
-        self.size = np.zeros(len(sets), np.int64)
-        for row, cards in enumerate(sets):
-            self.member[row, list(cards)] = 1.0
-            self.bits[row] = sum(1 << c for c in cards)
-            self.size[row] = len(cards)
-        self.index = {int(b): row for row, b in enumerate(self.bits)}
-        self._on: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
-
-    def tensors(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
-        """``member`` and ``size`` as tensors on ``device``."""
-        if device not in self._on:
-            self._on[device] = (torch.from_numpy(self.member).to(device),
-                                torch.from_numpy(self.size).to(device))
-        return self._on[device]
-
-    @classmethod
-    def of(cls, n: int) -> "Subsets":
-        if n not in cls._cache:
-            cls._cache[n] = cls(n)
-        return cls._cache[n]
-
-    def legal(self, low, high, selectable, forced) -> np.ndarray:
-        """(examples, subsets): which selections each example allows, given its bounds,
-        its selectable cards (as bits) and its forced card (-1 for none)."""
-        size, bits = self.size[None, :], self.bits[None, :]
-        ok = (size >= low[:, None]) & (size <= high[:, None])
-        ok &= (bits & ~selectable[:, None]) == 0
-        need = np.where(forced >= 0, np.int64(1) << np.maximum(forced, 0), 0)
-        ok &= (bits & need[:, None]) == need[:, None]
-        return ok
 
 
 def _bits(flags: np.ndarray, example: np.ndarray, within: np.ndarray, n: int) -> np.ndarray:
@@ -266,32 +223,25 @@ class Prepared:
         out[rows[real], token[real]] = legal[real]
         return out
 
-    def card_query(self, idx: np.ndarray, types: np.ndarray, entities: np.ndarray):
-        """For each example's action: whether it selects cards, the bounds, and which
-        cards it may select (as bits)."""
+    def asked(self, idx: np.ndarray, types: np.ndarray, entities: np.ndarray) -> Asked:
+        """What ``rl.legal`` reads for the move ``(types[k], entities[k])`` of each example
+        ``idx[k]``."""
         a = self.ex.arrays
         n = len(idx)
-        has = np.zeros(n, bool)
-        low = np.zeros(n, np.int64)
-        high = np.zeros(n, np.int64)
-        selectable = self.card_bits[idx].copy()
-        plays = (types == PLAY) | (types == DISCARD)
-        has[plays] = True
-        low[plays] = a["min_sel"][idx[plays]]
-        high[plays] = a["max_sel"][idx[plays]]
+        targets = np.zeros((n, 3), np.float32)
+        items = np.full(n, -1, np.int64)
         for action, name, list_id, col in ((USE, "cons_extra", CONSUMABLE, 0), (PICK, "pack_extra", PACK, 1)):
             rows = np.flatnonzero((types == action) & (entities >= 0))
             if not len(rows):
                 continue
             ex_rows = idx[rows]
-            extra = a[name][self.ex.start[name][ex_rows] + entities[rows]]
-            has[rows] = extra[:, col] > 0.5
-            low[rows] = extra[:, col + 1]
-            high[rows] = extra[:, col + 2]
+            targets[rows] = a[name][self.ex.start[name][ex_rows] + entities[rows]][:, col:col + 3]
             token = self.tok_start[ex_rows] + self.list_at[ex_rows, list_id] + entities[rows]
-            aura = self.cats[token, 1] == AURA_ID
-            selectable[rows[aura]] &= self.plain_bits[ex_rows[aura]]
-        return has, low, high, selectable
+            items[rows] = self.cats[token, 1]
+        zeroed = [self.zeroed[self.zeroed_at[e]:self.zeroed_at[e + 1]] for e in idx]
+        return Asked(types=types, entities=entities, min_sel=a["min_sel"][idx], max_sel=a["max_sel"][idx],
+                     targets=targets, items=items, cards=self.card_bits[idx],
+                     plain=self.plain_bits[idx], forced=self.forced[idx], zeroed=zeroed)
 
     def play_inputs(self, examples: np.ndarray, plays: np.ndarray, subsets: "Subsets"):
         """For each of ``examples`` and each of ``subsets``' selections: ``D_PLAY_IN``
@@ -447,25 +397,6 @@ def widen_optimizer_state(saved: dict, opt: torch.optim.Optimizer) -> dict:
     return {"state": state, "param_groups": [group]}
 
 
-def set_groups(prep: Prepared, idx, rows, types, entities):
-    """The card-selecting examples among ``rows`` (positions in the batch), grouped by
-    hand size: ``(rows, subsets, legal)`` per group. A play's legal selections leave out
-    the ones the boss would score 0 (``rl.features.zeroed_plays``)."""
-    has, low, high, selectable = prep.card_query(idx[rows], types[rows], entities[rows])
-    rows, low, high, selectable = rows[has], low[has], high[has], selectable[has]
-    sizes = prep.n_hand[idx[rows]]
-    for n in np.unique(sizes):
-        pick = sizes == n
-        subsets = Subsets.of(int(n))
-        legal = subsets.legal(low[pick], high[pick], selectable[pick], prep.forced[idx[rows[pick]]])
-        for k, (row, example) in enumerate(zip(rows[pick], idx[rows[pick]])):
-            if types[row] == PLAY:
-                zeroed = prep.zeroed[prep.zeroed_at[example]:prep.zeroed_at[example + 1]]
-                if len(zeroed):
-                    legal[k] &= ~np.isin(subsets.bits, zeroed)
-        yield rows[pick], subsets, legal
-
-
 def play_tensors(prep: Prepared, examples: np.ndarray, types: np.ndarray, subsets: Subsets,
                  device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     """``Prepared.play_inputs`` for a group of examples, on ``device``: the kernel's
@@ -542,7 +473,7 @@ def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray
         entities[rows] = position[rows] - base
     cards: dict[int, tuple[int, ...]] = {}
     every = np.arange(len(idx))
-    for group, subsets, legal in set_groups(prep, idx, every, types, entities):
+    for group, subsets, legal in selections(prep, idx, every, types, entities):
         if not legal.any(1).all():
             raise RuntimeError("an action selects cards but no selection is legal")
         n = subsets.member.shape[1]

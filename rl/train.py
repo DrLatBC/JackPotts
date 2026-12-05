@@ -27,8 +27,9 @@ import torch.nn.functional as F
 from jackdaw.env.action_space import ACTION_VERSION, NUM_ACTION_TYPES, ActionType
 
 from rl import dataset
+from rl.legal import selections
 from rl.model import (
-    ADDED, PLAY, Policy, Prepared, _TYPE_LIST, item_tokens, on, play_tensors, set_groups, widen_inputs,
+    ADDED, PLAY, Policy, Prepared, _TYPE_LIST, item_tokens, on, play_tensors, widen_inputs,
 )
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -62,7 +63,7 @@ def split(ex: dataset.Examples, n_games: int = 0):
     in_train = np.zeros(ex.n_games, bool)
     in_train[train_games] = True
     in_held = np.array([s in held for s in seeds])
-    usable = (ex["flags"] & dataset.CAPPED) == 0
+    usable = (ex["flags"] & (dataset.CAPPED | dataset.BOSS_ZEROED)) == 0
     game = ex["game"]
     return np.flatnonzero(in_train[game] & usable), np.flatnonzero(in_held[game] & usable), len(train_games)
 
@@ -86,7 +87,7 @@ def heads(model: Policy, prep: Prepared, idx: np.ndarray) -> dict:
         out["item"] = (rows, logits, on(dev, position[rows]), mask)
     out["sets"] = []
     chosen = np.flatnonzero(prep.act_cards[idx] != 0)
-    for group, subsets, legal in set_groups(prep, idx, chosen, types, entities):
+    for group, subsets, legal in selections(prep, idx, chosen, types, entities):
         n = subsets.member.shape[1]
         legal_t = on(dev, legal)
         logits = model.set_logits(

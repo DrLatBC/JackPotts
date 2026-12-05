@@ -23,7 +23,6 @@ import json
 import os
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -37,7 +36,7 @@ from jackdaw.engine.data import load as game_table
 from jackdaw.env.action_space import FREE_ACTION_TYPES, ActionType, factored_to_engine_action
 from jackdaw.env.balatro_env import _rust_view
 
-from rl import dataset
+from rl import dataset, legal
 from rl.features import CONSUMABLE, ENTITY_LIST, HAND, JOKER, MAX_FREE_MOVES, PACK, SHOP, View, view_from
 from rl.model import Prepared, weigh
 from rl.ordering import put_in_order
@@ -58,24 +57,6 @@ RECENT = 10
 
 def view(game, free: bool) -> View:
     return view_from(game, *_rust_view(game._g.env_view(LEGALITY, free)))
-
-
-def without(v: View, refused: set[tuple[int, int | None]]) -> View:
-    """The view with the refused moves taken out of its mask. A move without an item
-    takes its whole type out; one with an item takes out that item."""
-    if not refused:
-        return v
-    mask = v.mask
-    types = mask.type_mask.copy()
-    entities = {t: m.copy() for t, m in mask.entity_masks.items()}
-    for t, e in refused:
-        if e is None or ActionType(t) not in entities:
-            types[t] = False
-            continue
-        entities[ActionType(t)][e] = False
-        if not entities[ActionType(t)].any():
-            types[t] = False
-    return replace(v, mask=replace(mask, type_mask=types, entity_masks=entities))
 
 
 def describe(action) -> str:
@@ -256,7 +237,7 @@ class Player:
     def pick(self, free: bool, refused: set) -> object:
         """The model's move, with what it weighed written for the overlay before the
         move is made."""
-        v = without(view(self.adapter.game, free), refused)
+        v = legal.without(view(self.adapter.game, free), refused)
         if not v.mask.type_mask.any():
             return None
         w = weigh(self.model, Prepared(dataset.examples_of([v])))

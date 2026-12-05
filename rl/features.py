@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from itertools import combinations
 
 import numpy as np
 
@@ -20,7 +19,6 @@ from jackdaw.env.action_space import (
     DEFAULT_MAX_FREE_MOVES,
     ActionMask,
     ActionType,
-    get_consumable_target_info,
 )
 from jackdaw.env.balatro_env import _rust_view
 from jackdaw.env.game_interface import GameState
@@ -85,7 +83,6 @@ ENTITY_SLOT: dict[int, int] = {int(t): i for i, t in enumerate(ENTITY_TYPES)}
 # The observation's lists, in token order.
 HAND, JOKER, CONSUMABLE, SHOP, PACK = range(5)
 
-AURA_ID = center_key_id("c_aura")
 HAND_EDITION = 4
 """The edition column of a hand card's row."""
 
@@ -124,7 +121,7 @@ class View:
     """(D_ROUND,): the boss in force and the hand types played this round."""
     zeroed: tuple[int, ...] = ()
     """The plays (card selections as bits) the boss would score 0 while some other play
-    scores: ``ZEROING_BOSSES`` only. A model never makes them."""
+    scores (``rl.legal.zeroed_plays``). A model never makes them."""
     hand_extra: np.ndarray | None = None
     """(n_hand, D_CARD_EXTRA): what the jokers make of each hand card."""
     pack_card_extra: np.ndarray | None = None
@@ -138,59 +135,6 @@ class View:
     play_bits: np.ndarray | None = None
     """(n_plays,): each of ``plays``' cards as bits."""
 
-    def card_bounds(self, action_type: int, entity: int | None) -> tuple[int, int] | None:
-        """How many hand cards the action selects: ``(min, max)``, or ``None`` when it
-        selects none. Against Cerulean Bell the bounds count the forced card."""
-        if action_type in (ActionType.PlayHand, ActionType.Discard):
-            return self.mask.min_card_select, self.mask.max_card_select
-        if action_type == ActionType.UseConsumable and entity is not None:
-            needs, low, high = self.cons_extra[entity]
-            return (int(low), int(high)) if needs > 0.5 else None
-        if action_type == ActionType.PickPackCard and entity is not None:
-            _, needs, low, high = self.pack_extra[entity]
-            return (int(low), int(high)) if needs > 0.5 else None
-        return None
-
-    def selectable(self, action_type: int, entity: int | None) -> np.ndarray:
-        """Which hand cards the action may select. Aura only takes a card without an
-        edition; everything else takes any card the mask offers."""
-        cards = self.mask.card_mask
-        if entity is None:
-            return cards
-        if action_type == ActionType.UseConsumable:
-            item = item_ids(self.obs.consumables[entity, :1])[0]
-        elif action_type == ActionType.PickPackCard:
-            item = int(self.pack_extra[entity, 0])
-        else:
-            return cards
-        if item == AURA_ID:
-            return cards & (self.obs.hand_cards[:, HAND_EDITION] == 0)
-        return cards
-
-    def legal_card_sets(self, action_type: int, entity: int | None) -> list[tuple[int, ...]]:
-        """Every card selection the mask allows for the action, as sorted index tuples."""
-        bounds = self.card_bounds(action_type, entity)
-        if bounds is None:
-            return []
-        return card_sets(
-            self.selectable(action_type, entity), bounds[0], bounds[1], self.mask.forced_card
-        )
-
-
-def card_sets(
-    card_mask: np.ndarray, low: int, high: int, forced: int | None
-) -> list[tuple[int, ...]]:
-    """The selections of ``low`` to ``high`` selectable hand cards that include ``forced``."""
-    if forced is not None and not card_mask[forced]:
-        return []
-    free = [int(i) for i in np.flatnonzero(card_mask) if i != forced]
-    base = () if forced is None else (forced,)
-    out: list[tuple[int, ...]] = []
-    for size in range(max(low, 1), high + 1):
-        for rest in combinations(free, size - len(base)):
-            out.append(tuple(sorted(base + rest)))
-    return out
-
 
 def view_of(game, free: bool = True) -> View:
     """The decision point a run is at. ``free`` is whether reordering moves are still
@@ -201,31 +145,33 @@ def view_of(game, free: bool = True) -> View:
 def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits) -> View:
     """The view for an observation and mask already read from ``game`` (the
     environment returns both with every step)."""
+    from rl.legal import targets, zeroed_plays  # rl.legal reads View from here
+
     n_pack = obs.pack_cards.shape[0]
     extra = np.zeros((n_pack, D_PACK_EXTRA), np.float32)
     if n_pack:
         for i, card in enumerate(game.pack_cards):
             item = center_key_id(card.key)
-            extra[i] = (item, *_targets(game, "pack_cards", i, item))
+            extra[i] = (item, *targets(game, "pack_cards", i, item))
     n_cons = obs.consumables.shape[0]
     cons = np.zeros((n_cons, D_CONS_EXTRA), np.float32)
     for i, item in enumerate(item_ids(obs.consumables[:, 0])):
-        cons[i] = _targets(game, "consumables", i, item)
+        cons[i] = targets(game, "consumables", i, item)
     bot = game.bot_view()
     jokers = game.jokers
     held = {j.key for j in jokers if not j.debuff}
     play_legal = bool(mask.type_mask[ActionType.PlayHand])
     snap = snapshot(game) if play_legal or held & TARGET_JOKERS else None
-    targets = round_targets(snap)
-    hand = card_extras((bot.get("hand") or {}).get("cards") or [], held, targets)
-    pack = card_extras((bot.get("pack") or {}).get("cards") or [], held, targets)
+    aims = round_targets(snap)
+    hand = card_extras((bot.get("hand") or {}).get("cards") or [], held, aims)
+    pack = card_extras((bot.get("pack") or {}).get("cards") or [], held, aims)
     if len(hand) != obs.hand_cards.shape[0] or len(pack) != n_pack:
         raise RuntimeError("the bot view's hand or pack differs from the observation's")
     plays, bits = (play_previews(bot, snap) if play_legal
                    else (np.zeros((0, D_PLAY), np.float32), np.zeros(0, np.int64)))
     return View(obs, mask, state, tuple(splits), extra, cons, round_facts(game),
                 zeroed_plays(game, mask), hand_extra=hand, pack_card_extra=pack,
-                joker_extra=joker_extras(jokers, targets),
+                joker_extra=joker_extras(jokers, aims),
                 glob_extra=np.concatenate([deck_facts(bot), upcoming_boss(bot)]),
                 plays=plays, play_bits=bits)
 
@@ -371,29 +317,6 @@ def play_previews(bot: dict, snap: dict) -> tuple[np.ndarray, np.ndarray]:
     return plays, bits
 
 
-ZEROING_BOSSES = frozenset({"bl_eye", "bl_mouth"})
-"""Bosses that score a play 0 by its hand type: The Eye (a type already played this
-round), The Mouth (any type but the round's first)."""
-
-
-def zeroed_plays(game, mask: ActionMask) -> tuple[int, ...]:
-    """The legal plays the boss in force scores 0, as card bits, when at least one legal
-    play still scores; otherwise none. The engine's own preview judges each play, so a
-    disabled boss or a joker that changes hand types is accounted for."""
-    if not mask.type_mask[ActionType.PlayHand]:
-        return ()
-    blind = game._view("blind")
-    if not blind or blind.get("key") not in ZEROING_BOSSES or blind.get("disabled"):
-        return ()
-    if not any(h.get("played_this_round", 0) for h in game._view("hands").values()):
-        return ()
-    forced = mask.forced_card
-    sets = card_sets(mask.card_mask, mask.min_card_select, mask.max_card_select, forced)
-    zeroed = tuple(sum(1 << c for c in cards) for cards in sets
-                   if game.preview_play(list(cards)).debuffed)
-    return zeroed if len(zeroed) < len(sets) else ()
-
-
 def round_facts(game) -> np.ndarray:
     """The ``D_ROUND`` columns for the blind being played. Hands' this-round counts
     stay set through the shop, so they are read only while a blind is in play."""
@@ -407,15 +330,6 @@ def round_facts(game) -> np.ndarray:
         if level.get("played_this_round", 0) > 0 and hand in _HAND_AT:
             out[_HAND_AT[hand]] = 1.0
     return out
-
-
-def _targets(game, area: str, index: int, item: int) -> tuple[float, int, int]:
-    """``(needs targets, min, max)`` for a consumable. The engine's target info says
-    Aura needs none, yet a use of it must select exactly one card."""
-    if item == AURA_ID:
-        return 1.0, 1, 1
-    low, high, needs = get_consumable_target_info(game, area, index)
-    return float(needs), low, high
 
 
 def item_ids(column: np.ndarray) -> np.ndarray:

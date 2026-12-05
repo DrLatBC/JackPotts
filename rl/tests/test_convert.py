@@ -17,7 +17,8 @@ from jackdaw.env.action_space import ACTION_VERSION, ActionType
 from balatro_bot.replays import ReplayWriter
 from rl import dataset
 from rl.convert import MAX_PLAY, left_moves, selection, usable_records
-from rl.features import AURA_ID, item_ids
+from rl.features import item_ids
+from rl.legal import AURA_ID, card_sets
 from rl.playback import play_back
 
 KEYS = [""] + sorted(load("centers"))  # item id -> center key; 0 is unknown
@@ -174,15 +175,11 @@ def test_targeted_consumable_names_its_cards(converted):
     uses = [e for e in of_type(converted, ActionType.UseConsumable) if e.action.card_target]
     assert uses
     for e in uses:
-        low, high = e.view.card_bounds(e.action.action_type, e.action.entity_target)
-        assert low <= len(e.action.card_target) <= high
-        assert e.action.card_target in e.view.legal_card_sets(
-            e.action.action_type, e.action.entity_target
-        )
+        assert e.action.card_target in card_sets(e.view, e.action.action_type, e.action.entity_target)
     plain = [e for e in of_type(converted, ActionType.UseConsumable) if not e.action.card_target]
     assert plain
     for e in plain:
-        assert e.view.card_bounds(e.action.action_type, e.action.entity_target) is None
+        assert card_sets(e.view, e.action.action_type, e.action.entity_target) == []
 
 
 def test_pack_cards_carry_what_the_observation_leaves_out(converted):
@@ -198,9 +195,7 @@ def test_pack_cards_carry_what_the_observation_leaves_out(converted):
     targeted = [e for e in picks if e.action.card_target]
     assert targeted
     for e in targeted:
-        assert e.action.card_target in e.view.legal_card_sets(
-            e.action.action_type, e.action.entity_target
-        )
+        assert e.action.card_target in card_sets(e.view, e.action.action_type, e.action.entity_target)
 
 
 def test_aura_takes_exactly_one_card_without_an_edition(converted):
@@ -210,7 +205,8 @@ def test_aura_takes_exactly_one_card_without_an_edition(converted):
     ]
     assert auras
     for e in auras:
-        assert e.view.card_bounds(e.action.action_type, e.action.entity_target) == (1, 1)
+        sets = card_sets(e.view, e.action.action_type, e.action.entity_target)
+        assert sets and all(len(s) == 1 for s in sets)
         assert len(e.action.card_target) == 1
 
 

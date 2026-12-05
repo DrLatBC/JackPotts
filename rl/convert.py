@@ -20,7 +20,9 @@ How a recorded request becomes an action:
   request's cards until five are selected.
 
 Every game is checked as it is converted: each action is legal under the stored
-mask, and the game ends at the recorded ante, round and money.
+mask (``rl.legal.check``), and the game ends at the recorded ante, round and money. A
+play the boss scores 0 while another play scores is kept, flagged ``BOSS_ZEROED``: the
+game takes it, the model may not make it.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ from jackdaw.env.action_space import (  # noqa: E402
 from jackdaw.env.game_interface import game_state  # noqa: E402
 from jackdaw.env.game_spec import FactoredAction  # noqa: E402
 
-from rl import dataset  # noqa: E402
+from rl import dataset, legal  # noqa: E402
 from rl.features import MAX_FREE_MOVES, View, view_of  # noqa: E402
 
 DATA = REPO / "rl" / "data"
@@ -145,36 +147,6 @@ def to_engine(method: str, p: dict, forced=()):
     raise ConvertError(f"no engine action for request {method!r}")
 
 
-def check_legal(view: View, action: FactoredAction) -> None:
-    """Raise unless the action is legal under the view's mask."""
-    mask = view.mask
-    t = action.action_type
-    name = ActionType(t).name
-    if not mask.type_mask[t]:
-        raise ConvertError(f"{name} is not in the type mask")
-    if action.entity_target is not None:
-        entities = mask.entity_masks.get(ActionType(t))
-        if entities is None or action.entity_target >= len(entities):
-            raise ConvertError(f"{name} has no item {action.entity_target}")
-        if not entities[action.entity_target]:
-            raise ConvertError(f"{name} item {action.entity_target} is masked")
-    bounds = view.card_bounds(t, action.entity_target)
-    cards = action.card_target
-    if cards is None:
-        if t in (ActionType.PlayHand, ActionType.Discard):
-            raise ConvertError(f"{name} without cards")
-        return
-    if bounds is None:
-        raise ConvertError(f"{name} takes no cards but has {cards}")
-    if not bounds[0] <= len(cards) <= bounds[1]:
-        raise ConvertError(f"{name} selects {len(cards)} cards, bounds {bounds}")
-    selectable = view.selectable(t, action.entity_target)
-    if any(c >= len(selectable) or not selectable[c] for c in cards):
-        raise ConvertError(f"{name} selects a card it may not: {cards}")
-    if mask.forced_card is not None and mask.forced_card not in cards:
-        raise ConvertError(f"{name} leaves out the forced card: {cards}")
-
-
 def new_game(record: dict) -> Game:
     start = record["actions"][0]
     if start[0] != "start":
@@ -213,7 +185,11 @@ class _Converter:
         if self.pending:
             flags |= dataset.CAPPED
         else:
-            check_legal(view, action)
+            why = legal.check(view, action)
+            if why == legal.BOSS_ZEROED:
+                flags |= dataset.BOSS_ZEROED
+            elif why is not None:
+                raise ConvertError(why)
         if view.mask.forced_card is not None:
             flags |= dataset.BELL
         self.examples.append(
@@ -345,6 +321,7 @@ def convert_game(record: dict, *, cross_check: bool = False):
     stats["examples"] += len(c.examples)
     stats["capped_examples"] += sum(1 for e in c.examples if e.flags & dataset.CAPPED)
     stats["bell_examples"] += sum(1 for e in c.examples if e.flags & dataset.BELL)
+    stats["boss_zeroed_examples"] += sum(1 for e in c.examples if e.flags & dataset.BOSS_ZEROED)
     return c.examples, stats
 
 
