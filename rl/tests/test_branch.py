@@ -28,17 +28,17 @@ def model() -> Policy:
     return Policy(width=32, layers=1).eval()
 
 
-def scored_by_money(monkeypatch):
+class ByMoney(Reward):
     """An untrained policy loses every game at ante 1, so every decision would tie: score
     each step by the money it made instead."""
-    monkeypatch.setattr(Reward, "points", lambda self, t: float(t.curr.dollars - t.prev.dollars))
+
+    def points(self, t) -> float:
+        return float(t.curr.dollars - t.prev.dollars)
 
 
 @pytest.fixture(scope="module")
 def batch(model):
-    with pytest.MonkeyPatch.context() as mp:
-        scored_by_money(mp)
-        return BranchPlay("test", seed=3, rate=0.3, mains=4).play(model, 6)
+    return BranchPlay("test", seed=3, rate=0.3, mains=4, reward=ByMoney()).play(model, 6)
 
 
 def test_each_untied_decision_is_a_pair_with_opposite_halves_of_its_difference(batch):
@@ -190,7 +190,7 @@ def test_the_panels_deck_and_stake_names_map_to_the_engines():
 def test_a_short_branch_run_writes_its_log_decisions_and_status(model, tmp_path, monkeypatch):
     monkeypatch.setattr(jobs, "ROOT", tmp_path)
     monkeypatch.setattr(ppo, "PPO", tmp_path / "ppo")
-    scored_by_money(monkeypatch)
+    monkeypatch.setattr(ppo, "Reward", ByMoney)
     start = tmp_path / "start.pt"
     save_model(start, model, {"width": 32, "layers": 1}, {"training games": 0})
     monkeypatch.setattr(sys, "argv", [

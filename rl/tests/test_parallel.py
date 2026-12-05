@@ -9,7 +9,7 @@ from rl import starts
 from rl.branch import BranchPlay
 from rl.parallel import join_batches, merge_pools
 from rl.selfplay import train_seed
-from rl.tests.test_branch import batch, model, scored_by_money  # noqa: F401
+from rl.tests.test_branch import batch, model  # noqa: F401
 
 
 def test_a_worker_plays_every_stride_th_seed_from_its_first():
