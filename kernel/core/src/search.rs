@@ -183,24 +183,21 @@ impl Lineup {
     /// are the scoring cards' places within `positions`.
     fn score_order(&self, hand: &Hand, order: &[u8], hand_id: u8, picked: &[u8], positions: &[u8]) -> (f64, f64) {
         let n = order.len();
-        // Without jokers the cards score as listed and held cards are not counted.
         // The held cards of an ordinary hand fit a fixed buffer; a larger hand's go on the heap.
         let mut held_fixed = [Card::default(); MAX_CARDS];
         let mut held_large = Vec::new();
         let mut held_count = 0;
         let large = hand.cards.len() > MAX_CARDS;
         let played_bits = positions.iter().fold(0u32, |m, &p| m | 1 << p);
-        if !self.no_jokers {
-            for (i, card) in hand.cards.iter().enumerate() {
-                if played_bits & (1 << i) != 0 {
-                    continue;
-                }
-                if large {
-                    held_large.push(*card);
-                } else {
-                    held_fixed[held_count] = *card;
-                    held_count += 1;
-                }
+        for (i, card) in hand.cards.iter().enumerate() {
+            if played_bits & (1 << i) != 0 {
+                continue;
+            }
+            if large {
+                held_large.push(*card);
+            } else {
+                held_fixed[held_count] = *card;
+                held_count += 1;
             }
         }
         let held: &[Card] = if large { &held_large } else { &held_fixed[..held_count] };

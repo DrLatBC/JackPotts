@@ -5,6 +5,7 @@ play scored by the kernel), on real game states."""
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from jackdaw.core import Game
 from jackdaw.engine import actions as A
 from jackdaw.env.action_space import ActionType
@@ -151,3 +152,34 @@ def test_money_jokers_add_nothing_in_debt():
             v = view_of(game)
             pair = next(row for row, bits in zip(v.plays, v.play_bits) if int(bits) == 0b11)
             assert pair[3] == game.preview_play([0, 1], rolls="low").total, (joker, money)
+
+
+def _pair_score(fronts: list[tuple[str, dict]], jokers: tuple[str, ...] = ()) -> tuple[float, float]:
+    """The kernel's and the game's score for playing the first two cards as a Pair."""
+    game = playing("HELD")
+    ids = [game.debug_add(front, **mods) for front, mods in fronts]
+    game.debug_set_hand(ids)
+    for joker in jokers:
+        game.debug_add(joker)
+    v = view_of(game)
+    pair = next(row for row, bits in zip(v.plays, v.play_bits) if int(bits) == 0b11)
+    return pair[3], game.preview_play([0, 1], rolls="low").total
+
+
+RED = {"seal": "Red"}
+RED_STEEL = {"seal": "Red", "enhancement": "m_steel"}
+
+
+@pytest.mark.parametrize("fronts, jokers", [
+    ([("H_5", RED), ("S_5", {}), ("C_9", {})], ()),
+    ([("H_5", {}), ("S_5", {}), ("C_9", {"enhancement": "m_steel"})], ()),
+    ([("H_5", {}), ("S_5", {}), ("C_9", RED_STEEL)], ()),
+    ([("H_5", {}), ("S_5", {}), ("C_9", RED_STEEL)], ("j_joker",)),
+    ([("H_5", {}), ("S_5", {}), ("C_K", RED)], ("j_baron",)),
+    ([("H_5", {}), ("S_5", {}), ("C_K", {})], ("j_raised_fist", "j_baron")),
+    ([("H_5", {}), ("S_5", {}), ("C_K", {})], ("j_baron", "j_raised_fist")),
+], ids=["red played", "steel held", "red steel held", "red steel held, joker",
+        "red king held, Baron", "Fist then Baron", "Baron then Fist"])
+def test_seals_and_held_cards_score_as_in_the_game(fronts, jokers):
+    kernel, game = _pair_score(fronts, jokers)
+    assert kernel == game

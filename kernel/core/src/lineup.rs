@@ -68,10 +68,19 @@ pub struct Lineup {
     chad: u32,
     every_card: u32,
     mime: u32,
-    fist: u32,
-    baron: (f64, u32),
-    moon: (f64, u32),
+    // What jokers do with each held card, in joker order.
+    held: Vec<HeldEffect>,
     tooth: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum HeldEffect {
+    /// Baron: each held King multiplies mult.
+    Baron(f64),
+    /// Shoot the Moon: each held Queen adds mult.
+    Moon(f64),
+    /// Raised Fist: the lowest-ranked held card adds twice its rank in mult.
+    Fist,
 }
 
 /// One play to score. `cards` holds the played cards in play order, then any
@@ -108,9 +117,18 @@ impl Lineup {
     pub fn new(spec: LineupSpec) -> Lineup {
         let LineupSpec { jokers, steps, resolved, before, baseball, around, rules } = spec;
         let count = |key: &str| resolved.iter().filter(|&&i| jokers[i].key == key).count() as u32;
-        let last = |key: &str, default: f64| {
-            resolved.iter().filter(|&&i| jokers[i].key == key).last().map_or(0.0, |&i| jokers[i].ability.extra.unwrap_or(default))
-        };
+        let held = resolved
+            .iter()
+            .filter_map(|&i| {
+                let joker = &jokers[i];
+                match joker.key.as_str() {
+                    "j_baron" => Some(HeldEffect::Baron(joker.ability.extra.unwrap_or(1.5))),
+                    "j_shoot_the_moon" => Some(HeldEffect::Moon(joker.ability.extra.unwrap_or(13.0))),
+                    "j_raised_fist" => Some(HeldEffect::Fist),
+                    _ => None,
+                }
+            })
+            .collect();
         let card_effects: Vec<CardEffect> = resolved.iter().filter_map(|&i| card_effect(&jokers[i], &around)).collect();
         let dusk = if around.hands_left == 1.0 { count("j_dusk") } else { 0 };
         Lineup {
@@ -121,9 +139,7 @@ impl Lineup {
             chad: count("j_hanging_chad"),
             every_card: dusk + count("j_selzer"),
             mime: count("j_mime"),
-            fist: count("j_raised_fist"),
-            baron: (last("j_baron", 1.5), count("j_baron")),
-            moon: (last("j_shoot_the_moon", 13.0), count("j_shoot_the_moon")),
+            held,
             tooth: around.blind == Blind::Tooth,
             before: before
                 .iter()
@@ -166,32 +182,6 @@ impl Lineup {
     fn score_traced(&self, play: &Play, rolls: Option<&mut dyn Rolls>, mut trace: Option<&mut Breakdown>) -> (f64, f64) {
         let level = self.around.levels[play.hand_id as usize];
         let (mut chips, mut mult) = (level.chips, level.mult);
-
-        if self.no_jokers {
-            // Played cards score left to right.
-            let mut in_order = [0u8; MAX_CARDS];
-            let n = play.scoring.len();
-            in_order[..n].copy_from_slice(play.scoring);
-            in_order[..n].sort_unstable();
-            for &p in &in_order[..n] {
-                let card = &play.cards[p as usize];
-                chips += card.chips;
-                mult += card.mult;
-                mult *= card.xmult;
-                mult += card.edition_mult;
-                mult *= card.edition_xmult;
-            }
-            for card in play.held {
-                if card.is(STEEL) && !card.debuffed() {
-                    mult *= 1.5;
-                }
-            }
-            if let Some(t) = trace.as_deref_mut() {
-                (t.pre_chips, t.pre_mult) = (chips, mult);
-                t.triggers = vec![1; play.scoring.len()];
-            }
-            return (chips, mult);
-        }
 
         let around = &self.around;
         let mut money = if around.ox_locked == Some(play.hand_id) { 0.0 } else { around.money };
@@ -293,11 +283,11 @@ impl Lineup {
             money -= play.played_count as f64;
         }
 
-        // Cards held in hand: Steel, then Baron, Shoot the Moon and Raised Fist.
+        // Cards held in hand, left to right: Steel, then the jokers that read held cards, in joker order.
         if !play.held.is_empty() {
             let mut fist_card = None;
             let mut fist_mult = 0.0;
-            if self.fist > 0 {
+            if self.held.iter().any(|h| matches!(h, HeldEffect::Fist)) {
                 let mut lowest = 15;
                 for (i, card) in play.held.iter().enumerate() {
                     if card.rank != 0 && card.rank <= lowest {
@@ -311,23 +301,17 @@ impl Lineup {
                 if card.debuffed() {
                     continue;
                 }
-                for _ in 0..1 + self.mime {
+                // Mime and a Red Seal each repeat what the held card does.
+                for _ in 0..1 + self.mime + card.is(RED_SEAL) as u32 {
                     if card.is(STEEL) {
                         mult *= 1.5;
                     }
-                    if self.baron.0 != 0.0 && card.rank == 13 {
-                        for _ in 0..self.baron.1 {
-                            mult *= self.baron.0;
-                        }
-                    }
-                    if self.moon.0 != 0.0 && card.rank == 12 {
-                        for _ in 0..self.moon.1 {
-                            mult += self.moon.0;
-                        }
-                    }
-                    if fist_card == Some(i) {
-                        for _ in 0..self.fist {
-                            mult += fist_mult;
+                    for effect in &self.held {
+                        match *effect {
+                            HeldEffect::Baron(x) if card.rank == 13 => mult *= x,
+                            HeldEffect::Moon(m) if card.rank == 12 => mult += m,
+                            HeldEffect::Fist if fist_card == Some(i) => mult += fist_mult,
+                            _ => {}
                         }
                     }
                 }

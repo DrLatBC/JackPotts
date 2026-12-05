@@ -498,10 +498,10 @@ class TestSearchShortcuts:
                 held = [x for i, x in enumerate(hand) if i not in c.card_indices]
                 # Search orders the played cards; re-score in the same order it used.
                 from balatro_bot.domain.scoring.play_order import sort_play_order
-                order = sort_play_order(list(c.card_indices), hand, jokers) if jokers else c.card_indices
+                order = sort_play_order(list(c.card_indices), hand, jokers)
                 played = [hand[i] for i in order]
                 assert score_hand(c.hand_name, c.scoring_cards, jokers=jokers,
-                                  played_cards=played, held_cards=held if jokers else None,
+                                  played_cards=played, held_cards=held,
                                   ) == (c.chips, c.mult, c.total)
 
     def test_held_cards_score_left_to_right_in_a_nine_card_hand(self):

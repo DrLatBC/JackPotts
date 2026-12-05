@@ -133,8 +133,7 @@ def test_the_play_order_scores_at_least_every_other_order():
         for candidate in enumerate_hands(hand, case.levels, jokers=jokers, **case.search)[:5]:
             indices = list(candidate.card_indices)
             scoring = {id(c) for c in candidate.scoring_cards}
-            # Without jokers the search counts no held cards.
-            held = [c for i, c in enumerate(hand) if i not in indices] if jokers else []
+            held = [c for i, c in enumerate(hand) if i not in indices]
 
             def total(order):
                 played = [hand[i] for i in order]
