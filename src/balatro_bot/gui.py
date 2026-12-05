@@ -57,7 +57,7 @@ DEFAULTS = {"instances": 6, "games": 2000, "deck": "BLUE", "stake": "WHITE",
             "train_method": "BRANCHES", "train_bonus": 0.0, "train_endless": 1.0, "train_deck": "BLUE", "train_stake": "WHITE",
             "train_decisions": learning.DECISIONS, "train_games": learning.GAMES, "train_change": learning.CHANGE,
             "train_overkill": 0.01, "train_overkill_by_ante": False, "train_starts": 0.25, "train_pool": 200,
-            "train_workers": 4,
+            "train_workers": 4, "train_device": "CPU",
             "stream_source": "", "stream_checkpoint": "latest", "stream_deck": "BLUE",
             "stream_stake": "WHITE", "stream_delay": 1.5}
 
@@ -1024,6 +1024,7 @@ class TrainTab(tk.Frame):
             "train_starts": tk.DoubleVar(value=s["train_starts"]),
             "train_pool": tk.IntVar(value=s["train_pool"]),
             "train_workers": tk.IntVar(value=s["train_workers"]),
+            "train_device": tk.StringVar(value=s["train_device"]),
         }
         # The lists are read again each time one opens: runs and their saves appear while the panel is open.
         self.source_input = ttk.Combobox(controls, values=learning.start_sources(), state="readonly", width=14,
@@ -1048,16 +1049,21 @@ class TrainTab(tk.Frame):
                                        textvariable=self.vars["train_games"])
         change_input = ttk.Spinbox(controls, from_=0.001, to=0.1, increment=0.001, width=6,
                                    textvariable=self.vars["train_change"])
-        overkill_input = ttk.Spinbox(controls, from_=0, to=1, increment=0.005, width=6,
+        overkill_cell = ttk.Frame(controls, style="Card.TFrame")
+        overkill_input = ttk.Spinbox(overkill_cell, from_=0, to=1, increment=0.005, width=6,
                                      textvariable=self.vars["train_overkill"])
-        by_ante_input = ttk.Checkbutton(controls, variable=self.vars["train_overkill_by_ante"],
+        by_ante_input = ttk.Checkbutton(overkill_cell, variable=self.vars["train_overkill_by_ante"],
                                         style="Card.TCheckbutton")
+        overkill_input.pack(side="left")
+        by_ante_input.pack(side="left", padx=(px(6), 0))
         starts_input = ttk.Spinbox(controls, from_=0, to=1, increment=0.05, width=5,
                                    textvariable=self.vars["train_starts"])
         pool_input = ttk.Spinbox(controls, from_=128, to=5000, increment=50, width=6,
                                  textvariable=self.vars["train_pool"])
         workers_input = ttk.Spinbox(controls, from_=1, to=8, increment=1, width=4,
                                     textvariable=self.vars["train_workers"])
+        device_input = ttk.Combobox(controls, values=learning.DEVICES, state="readonly", width=5,
+                                    textvariable=self.vars["train_device"])
         rows = [
             [("RUN", ttk.Entry(controls, width=14, textvariable=self.vars["train_run"])),
              ("START", self.source_input), ("SAVE", self.save_input), ("HOURS", self.hours_input),
@@ -1067,8 +1073,9 @@ class TrainTab(tk.Frame):
                                     textvariable=self.vars["train_stake"]))],
             [("METHOD", method_input), ("DECISIONS", self.decisions_input), ("GAMES", self.games_input),
              ("CHANGE", change_input), ("BETA", self.beta_input), ("WIN BONUS", bonus_input)],
-            [("ENDLESS", endless_input), ("OVERKILL", overkill_input), ("BY ANTE", by_ante_input),
-             ("STARTS", starts_input), ("POOL", pool_input), ("WORKERS", workers_input)],
+            [("ENDLESS", endless_input), ("OVERKILL", overkill_cell),
+             ("STARTS", starts_input), ("POOL", pool_input), ("WORKERS", workers_input),
+             ("DEVICE", device_input)],
         ]
         self.inputs = []
         for r, fields in enumerate(rows):
@@ -1078,6 +1085,8 @@ class TrainTab(tk.Frame):
                     pady=(px(8) if r else 0, px(3)))
                 widget.grid(row=2 * r + 1, column=col, sticky="w", padx=(0, px(12)))
                 self.inputs.append(widget)
+        self.inputs[self.inputs.index(overkill_cell):self.inputs.index(overkill_cell) + 1] = [
+            overkill_input, by_ante_input]
         tip(self.source_input, "A copy of the bot, or a run's saved update; the run is pulled toward it")
         tip(self.hours_input, "The run's total hours; raise it on a run that has stopped or finished, then Resume")
         tip(method_input, "Same seed: each game is scored against the other plays of its seed.\n"
@@ -1095,6 +1104,10 @@ class TrainTab(tk.Frame):
         tip(change_input, "How far one learning step may move the model; bigger moves it "
                           "further per update, and noisier")
         tip(self.beta_input, "How hard the run is pulled toward its start")
+        tip(device_input, "Where the network learns, and plays when WORKERS is 1. GPU runs "
+                          "from .venv-gpu")
+        tip(workers_input, "Processes the games are played in, each on the CPU; more plays "
+                           "faster and leaves less of the PC free")
         tip(bonus_input, "Points a win adds on top of 1 per boss beaten")
         tip(endless_input, "Points per endless ante, a third per blind; won games play on "
                            "into endless mode. 0 ends games at the win")
@@ -1180,7 +1193,8 @@ class TrainTab(tk.Frame):
             self.vars["train_save"].set(save)
             for key in ("train_hours", "train_beta", "train_method", "train_bonus", "train_deck", "train_stake",
                         "train_decisions", "train_games", "train_change", "train_endless", "train_overkill",
-                        "train_overkill_by_ante", "train_starts", "train_pool", "train_workers"):
+                        "train_overkill_by_ante", "train_starts", "train_pool", "train_workers",
+                        "train_device"):
                 self.vars[key].set(s[key])
         self.refresh()
 
@@ -1216,6 +1230,7 @@ class TrainTab(tk.Frame):
                 "train_starts": float(self.vars["train_starts"].get()),
                 "train_pool": int(self.vars["train_pool"].get()),
                 "train_workers": int(self.vars["train_workers"].get()),
+                "train_device": self.vars["train_device"].get(),
             }
         except (tk.TclError, ValueError):
             raise ValueError("Hours, beta, change, bonuses, decisions and games must be numbers.")
@@ -1245,9 +1260,13 @@ class TrainTab(tk.Frame):
         if not 0 <= settings["train_starts"] <= 1:
             raise ValueError("Starts is a share from 0 to 1.")
         if not 1 <= settings["train_workers"] <= 8:
-            raise ValueError("Workers is 1 to 8, each playing on 2 threads.")
+            raise ValueError("Workers is 1 to 8 play processes.")
         if settings["train_pool"] < 128:
             raise ValueError("Pool must hold at least 128: big starts begin once it does.")
+        if settings["train_device"] not in learning.DEVICES:
+            raise ValueError("Pick a device.")
+        if settings["train_device"] == "GPU" and not Path(learning.GPU_PYTHONW).exists():
+            raise ValueError("GPU runs need .venv-gpu (docs/installation.md).")
         if (settings["train_method"] not in learning.METHODS or settings["train_deck"] not in DECKS
                 or settings["train_stake"] not in STAKES):
             raise ValueError("Pick a method, deck and stake.")
@@ -1364,7 +1383,7 @@ class TrainTab(tk.Frame):
                       "change": "train_change", "overkill": "train_overkill",
                       "overkill by ante": "train_overkill_by_ante",
                       "start share": "train_starts", "start pool": "train_pool",
-                      "workers": "train_workers"}
+                      "workers": "train_workers", "device": "train_device"}
             shown += [(var, row[key]) for key, var in fields.items() if row.get(key) is not None]
             # Hours follow the run while it plays; on a run that has stopped they are the
             # new total Resume gives it, so a refresh leaves what was typed.

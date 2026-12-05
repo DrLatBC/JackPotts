@@ -19,7 +19,12 @@ from jackdaw.env.action_space import ACTION_VERSION, NUM_ACTION_TYPES
 from jackdaw.env.game_spec import FactoredAction
 from jackdaw.env.observation import D_CONSUMABLE, D_GLOBAL, D_JOKER, D_PLAYING_CARD, D_SHOP
 
-from rl.features import D_CONS_EXTRA, D_PACK_EXTRA, D_ROUND, ENTITY_SLOT, ENTITY_TYPES, View
+from rl.features import (
+    D_CARD_EXTRA, D_CONS_EXTRA, D_DECK, D_JOKER_EXTRA, D_PACK_EXTRA, D_PLAY, D_ROUND, D_UPCOMING,
+    ENTITY_SLOT, ENTITY_TYPES, View,
+)
+
+D_GLOB_EXTRA = D_DECK + D_UPCOMING
 
 FORMAT = 1
 
@@ -51,6 +56,17 @@ RAGGED: dict[str, tuple[int, type]] = {
     "emask": (0, np.bool_),
     "pre": (0, np.int16),
     "zeroed": (0, np.int64),
+    "hand_extra": (D_CARD_EXTRA, np.float32),
+    "pack_card_extra": (D_CARD_EXTRA, np.float32),
+    "joker_extra": (D_JOKER_EXTRA, np.float32),
+    "plays": (D_PLAY, np.float32),
+    "play_bits": (0, np.int64),
+}
+# Ragged fields added after shards were first written, each with the list it runs
+# parallel to (None: its own length, empty in an old shard).
+LATER: dict[str, str | None] = {
+    "hand_extra": "hand", "pack_card_extra": "pack", "joker_extra": "joker",
+    "plays": None, "play_bits": None,
 }
 
 
@@ -70,7 +86,7 @@ class ShardWriter:
 
     def __init__(self) -> None:
         self._fixed: dict[str, list] = {k: [] for k in (
-            "glob", "round", "splits", "type_mask", "min_sel", "max_sel", "forced", "act_type",
+            "glob", "round", "glob_extra", "splits", "type_mask", "min_sel", "max_sel", "forced", "act_type",
             "act_entity", "act_cards", "exec_cards", "flags", "game", "emask_len",
         )}
         self._rag: dict[str, list] = {k: [] for k in RAGGED}
@@ -109,6 +125,8 @@ class ShardWriter:
         f = self._fixed
         f["glob"].append(obs.global_context.copy())
         f["round"].append(view.round_extra.copy())
+        f["glob_extra"].append(np.zeros(D_GLOB_EXTRA, np.float32) if view.glob_extra is None
+                               else view.glob_extra.copy())
         f["splits"].append(view.splits)
         f["type_mask"].append(mask.type_mask.copy())
         f["min_sel"].append(mask.min_card_select)
@@ -137,6 +155,11 @@ class ShardWriter:
             "emask": np.concatenate(parts) if parts else np.zeros(0, np.bool_),
             "pre": np.asarray(pre or [], np.int16),
             "zeroed": np.asarray(view.zeroed, np.int64),
+            "hand_extra": _or_zeros(view.hand_extra, len(obs.hand_cards), D_CARD_EXTRA),
+            "pack_card_extra": _or_zeros(view.pack_card_extra, len(obs.pack_cards), D_CARD_EXTRA),
+            "joker_extra": _or_zeros(view.joker_extra, len(obs.jokers), D_JOKER_EXTRA),
+            "plays": _or_zeros(view.plays, 0, D_PLAY),
+            "play_bits": np.zeros(0, np.int64) if view.play_bits is None else view.play_bits,
         }
         for name, arr in rows.items():
             self._rag[name].append(np.array(arr, copy=True))
@@ -161,6 +184,7 @@ class ShardWriter:
         n = len(f["act_type"])
         out["glob"] = np.asarray(f["glob"], np.float32).reshape(n, D_GLOBAL)
         out["round"] = np.asarray(f["round"], np.float32).reshape(n, D_ROUND)
+        out["glob_extra"] = np.asarray(f["glob_extra"], np.float32).reshape(n, D_GLOB_EXTRA)
         out["splits"] = np.asarray(f["splits"], np.int16).reshape(n, 3)
         out["type_mask"] = np.asarray(f["type_mask"], np.bool_).reshape(n, NUM_ACTION_TYPES)
         for name, dtype in (("min_sel", np.int8), ("max_sel", np.int8), ("forced", np.int8),
@@ -186,6 +210,10 @@ class ShardWriter:
         return out
 
 
+def _or_zeros(rows: np.ndarray | None, n: int, width: int) -> np.ndarray:
+    return np.zeros((n, width), np.float32) if rows is None else rows
+
+
 def examples_of(views: list[View]) -> Examples:
     """Views with no action yet (a model is about to choose one), as examples."""
     writer = ShardWriter()
@@ -208,6 +236,16 @@ class Examples:
         if "zeroed" not in self.arrays:  # shards from before the boss-rule mask zero nothing
             self.arrays["zeroed"] = np.zeros(0, np.int64)
             self.arrays["zeroed_n"] = np.zeros(len(self.arrays["act_type"]), np.int32)
+        n = len(self.arrays["act_type"])
+        if "glob_extra" not in self.arrays:
+            self.arrays["glob_extra"] = np.zeros((n, D_GLOB_EXTRA), np.float32)
+        for name, along in LATER.items():  # older shards read these as zeros
+            if name in self.arrays:
+                continue
+            width, dtype = RAGGED[name]
+            counts = (self.arrays[along + "_n"] if along else np.zeros(n, np.int32)).astype(np.int32)
+            shape = (int(counts.sum()), width) if width else (int(counts.sum()),)
+            self.arrays[name], self.arrays[name + "_n"] = np.zeros(shape, dtype), counts
         self.start: dict[str, np.ndarray] = {}
         for name in RAGGED:
             n = self.arrays[name + "_n"].astype(np.int64)

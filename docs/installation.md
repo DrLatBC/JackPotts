@@ -66,6 +66,19 @@ Set-Location ..\..
 
 Rebuild after any change under `kernel/`, and only between batches: a running bot holds the built module open. `tests/test_kernel_cases.py` checks the kernel against its saved answers (`tests/kernel_expected.json`) on generated hands and lineups; the live game is the real check, through the scoring logs.
 
+## GPU learning runs (optional)
+
+A learning run with DEVICE GPU (`rl.ppo train --device gpu`) plays and learns on an AMD Radeon card through AMD's ROCm build of PyTorch, kept in its own environment, `.venv-gpu`. The ROCm build runs CPU work several times slower than `.venv-rl`'s, so only GPU runs use it. Set it up from the repo root, naming your card's `device-gfx…` extra (AMD's TheRock `RELEASES.md` lists them; the RX 6900 XT is `gfx1030`):
+
+```powershell
+py -3.13 -m venv .venv-gpu
+.venv-gpu\Scripts\python.exe -m pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ "torch[device-gfx1030]"
+.venv-gpu\Scripts\python.exe -m pip install pytest sim\wheels\jackdaw-0.2.6-cp312-abi3-win_amd64.whl (Get-ChildItem dist\jackpotts_kernel-*.whl | Select-Object -Last 1).FullName
+.venv-gpu\Scripts\python.exe -m pytest rl\tests\test_device.py -q
+```
+
+`rl.model.pick_device` takes the first GPU that runs a kernel: a Ryzen's built-in graphics is listed too, and fails on a build made for another chip. `rl/tests/test_device.py` checks that the GPU plays, scores and learns as the CPU does; it skips where no GPU runs.
+
 ## Verify install
 
 ```bash

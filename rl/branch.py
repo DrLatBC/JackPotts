@@ -231,10 +231,10 @@ class BranchPlay:
             return {}
         idx, types = np.asarray(rows), np.asarray(types)
         with torch.no_grad():
-            t = prep.tokens(idx)
+            t = prep.tokens(idx, model.device)
             run, tokens = model.encode(t)
             logp = torch.log_softmax(model.type_logits(run, t["type_mask"]), -1)
-            logp = logp[torch.arange(len(idx)), torch.from_numpy(types)]
+            logp = logp[torch.arange(len(idx), device=logp.device), torch.from_numpy(types).to(logp.device)]
             moves, logp = _complete(model, prep, idx, run, tokens, types, logp, None)
         return {k: (move, float(lp)) for k, move, lp in zip(rows, moves, logp)}
 

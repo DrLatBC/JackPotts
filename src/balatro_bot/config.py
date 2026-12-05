@@ -42,11 +42,12 @@ _VENVS = {
     "bot": (".venv", None),
     "jackdaw": (".venv-jackdaw", "JACKDAW_PYTHON"),
     "rl": (".venv-rl", None),
+    "gpu": (".venv-gpu", None),
 }
 
 
 def venv_python(name: str, windowless: bool = False) -> str:
-    """The interpreter of one of the repo's environments ("bot", "jackdaw", "rl").
+    """The interpreter of one of the repo's environments ("bot", "jackdaw", "rl", "gpu").
 
     The path is returned whether or not it exists; callers that can do without an
     environment check. The bot environment is the exception: a worktree checkout has

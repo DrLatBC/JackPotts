@@ -27,7 +27,9 @@ import torch.nn.functional as F
 from jackdaw.env.action_space import ACTION_VERSION, NUM_ACTION_TYPES, ActionType
 
 from rl import dataset
-from rl.model import PLAY, Policy, Prepared, _TYPE_LIST, item_tokens, set_groups, widen_inputs
+from rl.model import (
+    ADDED, PLAY, Policy, Prepared, _TYPE_LIST, item_tokens, on, play_tensors, set_groups, widen_inputs,
+)
 
 DATA = Path(__file__).resolve().parent / "data"
 HELDOUT = DATA / "heldout_seeds.txt"
@@ -68,32 +70,34 @@ def split(ex: dataset.Examples, n_games: int = 0):
 def heads(model: Policy, prep: Prepared, idx: np.ndarray) -> dict:
     """Every head's scores for a batch, with the bot's choice as the label. The item and
     card heads are asked about the bot's own action type and item."""
-    t = prep.tokens(idx)
+    dev = model.device
+    t = prep.tokens(idx, dev)
     run, tokens = model.encode(t)
     types = prep.act_type[idx]
-    out = {"type": (model.type_logits(run, t["type_mask"]), torch.from_numpy(types)),
+    out = {"type": (model.type_logits(run, t["type_mask"]), on(dev, types)),
            "type_mask": t["type_mask"], "value": model.value(run)}
     entities = prep.act_entity[idx]
     position = np.full(len(idx), -1, np.int64)
     rows = np.flatnonzero((_TYPE_LIST[types] >= 0) & (entities >= 0))
     if len(rows):
-        mask = torch.from_numpy(prep.entity_mask(idx[rows], types[rows], tokens.shape[1]))
+        mask = on(dev, prep.entity_mask(idx[rows], types[rows], tokens.shape[1]))
         position[rows] = prep.entity_base(idx[rows], types[rows]) + entities[rows]
-        logits = model.entity_logits(run[rows], tokens[rows], torch.from_numpy(types[rows]), mask)
-        out["item"] = (rows, logits, torch.from_numpy(position[rows]), mask)
+        logits = model.entity_logits(run[rows], tokens[rows], on(dev, types[rows]), mask)
+        out["item"] = (rows, logits, on(dev, position[rows]), mask)
     out["sets"] = []
     chosen = np.flatnonzero(prep.act_cards[idx] != 0)
     for group, subsets, legal in set_groups(prep, idx, chosen, types, entities):
         n = subsets.member.shape[1]
-        legal_t = torch.from_numpy(legal)
+        legal_t = on(dev, legal)
         logits = model.set_logits(
-            run[group], tokens[group, :n], torch.from_numpy(types[group]),
+            run[group], tokens[group, :n], on(dev, types[group]),
             item_tokens(tokens, group, position[group]), subsets, legal_t,
+            play_tensors(prep, idx[group], types[group], subsets, dev),
         )
         label = np.array([subsets.index[int(b)] for b in prep.act_cards[idx[group]]])
         if not legal[np.arange(len(group)), label].all():
             raise ValueError("a stored card selection is not among the legal ones")
-        out["sets"].append((group, logits, torch.from_numpy(label), legal_t))
+        out["sets"].append((group, logits, on(dev, label), legal_t))
     return out
 
 
@@ -199,22 +203,23 @@ def report(tally: Tally) -> dict:
 def save_model(path: Path, model: Policy, config: dict, meta: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
-        "state": model.state_dict(), "config": config, "meta": meta,
+        "state": {k: v.cpu() for k, v in model.state_dict().items()}, "config": config, "meta": meta,
         "jackdaw": importlib.metadata.version("jackdaw"), "action_version": ACTION_VERSION,
     }, path)
 
 
 def load_model(path: str | Path) -> tuple[Policy, dict]:
     """A saved policy, checked against the simulator and action space installed here."""
-    saved = torch.load(path, weights_only=False)
+    saved = torch.load(path, weights_only=False, map_location="cpu")
     here = (importlib.metadata.version("jackdaw"), ACTION_VERSION)
     if (saved["jackdaw"], saved["action_version"]) != here:
         raise ValueError(f"{path} was trained on jackdaw {saved['jackdaw']} action version "
                          f"{saved['action_version']}; this is {here}")
     model = Policy(**saved["config"])
-    # A policy trained only to copy the bot has no value head; it starts untrained.
+    # A policy trained only to copy the bot has no value head; it starts untrained. A
+    # policy saved before the network's later parts (ADDED) keeps their zero start.
     missing, unexpected = model.load_state_dict(widen_inputs(saved["state"]), strict=False)
-    if unexpected or any(not k.startswith("value_head.") for k in missing):
+    if unexpected or any(not k.startswith(("value_head.", *ADDED)) for k in missing):
         raise ValueError(f"{path} does not fit this network: missing {missing}, "
                          f"unexpected {unexpected}")
     model.config = dict(saved["config"])

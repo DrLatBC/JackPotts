@@ -65,3 +65,39 @@ def test_an_entry_both_workers_found_keeps_its_best_ratio():
     two.entries.append(entry("x", 7.5))
     merge_pools(pool, [one, two])
     assert [(e["hash"], e["ratio"]) for e in pool.entries] == [("x", 7.5)]
+
+
+def test_parallel_same_seed_play_keeps_each_seeds_plays_together():
+    import torch
+    from rl.model import Policy
+    from rl.parallel import ParallelSelfPlay
+    torch.manual_seed(0)
+    net = Policy(width=16, layers=1).eval()
+    net.config = {"width": 16, "layers": 1}
+    games = ParallelSelfPlay("test-parallel-seeds", workers=2, first=5, max_steps=40)
+    try:
+        played = games.whole_games(net, 8, parallel=8, repeat=4)
+    finally:
+        games.close()
+    seeds = [r["seed"] for r in played.results]
+    assert len(seeds) == 8 and games.next_seed == 7
+    assert all(len(set(seeds[k * 4:(k + 1) * 4])) == 1 for k in range(2))
+    assert set(seeds) == {train_seed("test-parallel-seeds", n) for n in (5, 6)}
+    assert len(played.logp) == len(played.reward) == len(played.game) == len(played.examples)
+    assert set(played.game.tolist()) == set(range(8))
+
+
+def test_split_evaluation_plays_the_same_games_as_one_process():
+    import torch
+    from rl.evaluate import DECK, STAKE, eval_seed, play
+    from rl.model import Policy
+    from rl.parallel import play_split
+    torch.manual_seed(0)
+    net = Policy(width=16, layers=1).eval()
+    net.config = {"width": 16, "layers": 1}
+    games = [(eval_seed(i), DECK, STAKE) for i in range(1, 7)]
+    one = play(net, games, max_steps=60)
+    split = play_split(net, games, 3, max_steps=60)
+    assert [r["seed"] for r in split] == [g[0] for g in games]
+    assert [(r["won"], r["ante"], r["steps"]) for r in split] == [(r["won"], r["ante"], r["steps"])
+                                                                  for r in sorted(one, key=lambda r: r["seed"])]

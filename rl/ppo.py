@@ -56,10 +56,10 @@ import torch.nn.functional as F
 
 from rl.branch import BranchPlay, tally
 from rl.evaluate import (DECK, DECK_NAMES, STAKE, STAKE_NAMES, eval_seed, game_setup, model_file,
-                         play, playstyle, summary)
-from rl.model import VALUE_SCALE, Policy, Prepared, act, widen_optimizer
+                         playstyle, summary)
+from rl.model import VALUE_SCALE, Policy, Prepared, act, on, pick_device, widen_optimizer_state
 from rl.selfplay import ENDLESS_BONUS, OVERKILL, WIN_BONUS, SelfPlay, advantages, same_seed_scores
-from rl.parallel import ParallelPlay
+from rl.parallel import ParallelPlay, ParallelSelfPlay, play_split
 from rl.starts import SIZE, StartPool
 from rl.train import heads, load_model, save_model
 
@@ -92,11 +92,11 @@ def scored(model: Policy, prep: Prepared, idx: np.ndarray):
     ent = _entropy(logits)
     if "item" in out:
         rows, logits, label, _ = out["item"]
-        rows = torch.as_tensor(rows)
+        rows = torch.as_tensor(rows, device=logp.device)
         logp = logp.index_add(0, rows, torch.log_softmax(logits, -1).gather(-1, label[:, None]).squeeze(-1))
         ent = ent.index_add(0, rows, _entropy(logits))
     for rows, logits, label, _ in out["sets"]:
-        rows = torch.as_tensor(rows)
+        rows = torch.as_tensor(rows, device=logp.device)
         logp = logp.index_add(0, rows, torch.log_softmax(logits, -1).gather(-1, label[:, None]).squeeze(-1))
         ent = ent.index_add(0, rows, _entropy(logits))
     return logp, ent, out["value"]
@@ -116,7 +116,7 @@ def copy_logp(copy: Policy, prep: Prepared, batch: int = 2048) -> np.ndarray:
     out = np.zeros(prep.n, np.float32)
     for at in range(0, prep.n, batch):
         idx = np.arange(at, min(at + batch, prep.n))
-        out[idx] = scored(copy, prep, idx)[0].numpy()
+        out[idx] = scored(copy, prep, idx)[0].cpu().numpy()
     return out
 
 
@@ -227,7 +227,7 @@ def run_vectors(model: Policy, prep: Prepared, batch: int = 2048) -> np.ndarray:
     out = np.zeros((prep.n, model.width), np.float32)
     for at in range(0, prep.n, batch):
         idx = np.arange(at, min(at + batch, prep.n))
-        out[idx] = model.encode(prep.tokens(idx))[0].numpy()
+        out[idx] = model.encode(prep.tokens(idx, model.device))[0].cpu().numpy()
     return out
 
 
@@ -272,10 +272,12 @@ def train(args) -> int:
     log_path = out / "log.jsonl"
     if not args.resume and log_path.exists():
         raise SystemExit(f"{log_path} exists: pass --resume to carry on, or pick another --run")
+    device = pick_device(args.device)
     status = claim(args.run)
     model, meta = starting_point(args, out)
+    model.to(device)
     copy, _ = load_model(model_file(meta["copy"]))
-    copy.eval()
+    copy.to(device).eval()
     for p in copy.parameters():
         p.requires_grad_(False)
     state_path = out / "state.json"
@@ -288,8 +290,7 @@ def train(args) -> int:
         state["args"]["hours"] = args.hours  # a resume may give the run more hours
     opt = torch.optim.Adam(model.parameters(), lr=args.lr)
     if args.resume and (out / "optim.pt").exists():
-        opt.load_state_dict(torch.load(out / "optim.pt"))
-        widen_optimizer(opt)
+        opt.load_state_dict(widen_optimizer_state(torch.load(out / "optim.pt", map_location=device), opt))
     setup = game_setup(args.deck, args.stake)
     deck, stake = setup
     pool = None
@@ -307,10 +308,12 @@ def train(args) -> int:
                  if args.workers > 1 else BranchPlay(args.run, **branch_kw))
         games.next_start = state.get("next_start", 0)
     else:
-        games = SelfPlay(args.run, seed=args.seed + state["updates"], first=state["next_seed"],
-                         deck=deck, stake=stake, win_bonus=args.win_bonus,
-                         endless_bonus=args.endless_bonus, overkill=args.overkill,
-                         overkill_by_ante=args.overkill_by_ante)
+        play_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
+                       stake=stake, win_bonus=args.win_bonus, endless_bonus=args.endless_bonus,
+                       overkill=args.overkill, overkill_by_ante=args.overkill_by_ante)
+        games = (ParallelSelfPlay(args.run, workers=args.workers, threads=args.worker_threads,
+                                  **play_kw)
+                 if args.workers > 1 and args.plays > 1 else SelfPlay(args.run, **play_kw))
     rng = np.random.default_rng(args.seed + state["updates"])
     eval_seeds = [(eval_seed(i), deck, stake) for i in range(1, args.eval_games + 1)]
     report(status, phase="running", copy=meta["copy"], beta=state["beta"], doing="playing",
@@ -319,18 +322,19 @@ def train(args) -> int:
            **{"win bonus": args.win_bonus, "endless bonus": args.endless_bonus,
               "overkill": args.overkill, "overkill by ante": args.overkill_by_ante,
               "games per step": None if args.branch_rate else args.games_per_step,
-              **({"start share": args.start_share, "start pool": args.start_pool,
-                  "workers": args.workers}
+              "device": args.device.upper(),
+              "workers": args.workers,
+              **({"start share": args.start_share, "start pool": args.start_pool}
                  if args.branch_rate else {})}, **progress(state, args), **last_numbers(log_path),
            **last_eval(out))
     if not args.resume and args.eval_every:
         save_model(out / "latest.pt", model, model.config, {**meta, "updates": 0})
-        evaluate_and_report(model, out, state, eval_seeds, status)
+        evaluate_and_report(model, out, state, eval_seeds, status, args.workers)
     began = time.perf_counter() - state["seconds"]
     learn_args = replace_ns(args, value_coef=0.0) if args.plays > 1 else args
     while state["seconds"] < args.hours * 3600:
         if jobs.learning_run(args.run).asked("stop"):
-            if isinstance(games, ParallelPlay):
+            if isinstance(games, (ParallelPlay, ParallelSelfPlay)):
                 games.close()
             report(status, phase="stopped", doing="")
             jobs.learning_run(args.run).clear()
@@ -428,33 +432,33 @@ def train(args) -> int:
         report(status, **progress(state, args), **latest_numbers(line))
         if args.eval_every and state["seconds"] >= state["next_eval"]:
             state["next_eval"] = state["seconds"] + args.eval_every * 3600
-            evaluate_and_report(model, out, state, eval_seeds, status)
+            evaluate_and_report(model, out, state, eval_seeds, status, args.workers)
             write_json(state_path, state)
-    if isinstance(games, ParallelPlay):
+    if isinstance(games, (ParallelPlay, ParallelSelfPlay)):
         games.close()
-    evaluate_and_report(model, out, state, eval_seeds, status)
+    evaluate_and_report(model, out, state, eval_seeds, status, args.workers)
     if args.final_check:
-        final_check(model, copy, out, state, args.final_check, status, setup)
+        final_check(model, copy, out, state, args.final_check, status, setup, args.workers)
     report(status, phase="finished", doing="")
     jobs.learning_run(args.run).clear()
     return 0
 
 
 def final_check(model: Policy, start: Policy, out: Path, state: dict, n: int, status: dict,
-                setup: tuple[str, int] = (DECK, STAKE)) -> dict:
+                setup: tuple[str, int] = (DECK, STAKE), workers: int = 1) -> dict:
     """The finished policy and the one the run started from, on the first ``n``
-    evaluation seeds, compared seed by seed, won games played on into endless mode. The
-    start's games are kept in ``check_start_<n>.json`` and played again only if that
-    file is missing or its wins were not played on; the finished policy's go to
-    ``check_u<update>.json`` with the comparison."""
+    evaluation seeds, compared seed by seed, won games played on into endless mode, over
+    ``workers`` play processes. The start's games are kept in ``check_start_<n>.json`` and
+    played again only if that file is missing or its wins were not played on; the finished
+    policy's go to ``check_u<update>.json`` with the comparison."""
     report(status, doing="checking")
     seeds = [(eval_seed(i), *setup) for i in range(1, n + 1)]
     base_path = out / f"check_start_{n}.json"
     base = json.loads(base_path.read_text())["games"] if base_path.exists() else None
     if base is None or any(g["won"] and "endless ante" not in g for g in base):
-        base = play(start, seeds, endless=True)
+        base = play_split(start, seeds, workers, endless=True)
         write_json(base_path, {"summary": summary(base), "games": base})
-    rows = play(model, seeds, endless=True)
+    rows = play_split(model, seeds, workers, endless=True)
     s = summary(rows)
     s["update"] = state["updates"]
     s["vs start"] = compare(rows, base)
@@ -465,17 +469,18 @@ def final_check(model: Policy, start: Policy, out: Path, state: dict, n: int, st
 
 
 def evaluate_and_report(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, int]],
-                        status: dict) -> None:
+                        status: dict, workers: int = 1) -> None:
     report(status, doing="evaluating")
-    report(status, doing="playing", **eval_numbers(evaluate(model, out, state, seeds)))
+    report(status, doing="playing", **eval_numbers(evaluate(model, out, state, seeds, workers)))
 
 
 def update(model: Policy, opt, prep: Prepared, old_logp, adv, ret, args, rng) -> dict:
     """``args.passes`` passes of PPO over the rollout."""
     model.train()
-    old = torch.from_numpy(old_logp)
-    adv_t = torch.from_numpy(adv.astype(np.float32))
-    target = torch.from_numpy((ret / VALUE_SCALE).astype(np.float32))
+    dev = model.device
+    old = on(dev, old_logp)
+    adv_t = on(dev, adv.astype(np.float32))
+    target = on(dev, (ret / VALUE_SCALE).astype(np.float32))
     sums = {"policy loss": 0.0, "value loss": 0.0, "entropy": 0.0, "clipped": 0.0, "ratio": 0.0}
     batches = 0
     for _ in range(args.passes):
@@ -483,7 +488,7 @@ def update(model: Policy, opt, prep: Prepared, old_logp, adv, ret, args, rng) ->
         for at in range(0, prep.n, args.batch):
             idx = np.sort(order[at:at + args.batch])
             logp, ent, value = scored(model, prep, idx)
-            t = torch.from_numpy(idx)
+            t = on(dev, idx)
             ratio = torch.exp(logp - old[t])
             a = adv_t[t]
             policy = -torch.minimum(ratio * a, ratio.clamp(1 - args.clip, 1 + args.clip) * a).mean()
@@ -524,32 +529,33 @@ def one_step(model: Policy, opt, prep: Prepared, old_logp, adv, state: dict, arg
     zero where the policy matches its start and grows as it moves away, so it holds the
     policy near its start where the advantages say nothing."""
     model.train()
-    adv_t = torch.from_numpy(adv.astype(np.float32))
+    dev = model.device
+    adv_t = on(dev, adv.astype(np.float32))
     opt.zero_grad(set_to_none=True)
     loss_sum = 0.0
     for at in range(0, prep.n, args.batch):
         idx = np.arange(at, min(at + args.batch, prep.n))
         logp, _, _ = scored(model, prep, idx)
-        loss = -(adv_t[torch.from_numpy(idx)] * logp).sum() / prep.n
+        loss = -(adv_t[on(dev, idx)] * logp).sum() / prep.n
         loss.backward()
         loss_sum += loss.item()
     held = 0.0
     if pull is not None:
         start_logp, weight = pull
-        on = check[0]
-        for at in range(0, on.n, args.batch):
-            idx = np.arange(at, min(at + args.batch, on.n))
-            logp, _, _ = scored(model, on, idx)
-            log_q = torch.from_numpy(start_logp[idx]) - logp
-            away = (log_q.exp() - 1 - log_q).sum() / on.n
+        states = check[0]
+        for at in range(0, states.n, args.batch):
+            idx = np.arange(at, min(at + args.batch, states.n))
+            logp, _, _ = scored(model, states, idx)
+            log_q = on(dev, start_logp[idx]) - logp
+            away = (log_q.exp() - 1 - log_q).sum() / states.n
             (weight * away).backward()
             held += away.item()
     grad_norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), args.max_grad))
     model.eval()
 
-    on, on_logp = check if check is not None else (prep, old_logp)
-    sample = np.sort(rng.choice(on.n, min(args.change_sample, on.n), replace=False))
-    old = torch.from_numpy(on_logp[sample])
+    measured, measured_logp = check if check is not None else (prep, old_logp)
+    sample = np.sort(rng.choice(measured.n, min(args.change_sample, measured.n), replace=False))
+    old = on(dev, measured_logp[sample])
     saved_model = {k: v.clone() for k, v in model.state_dict().items()}
     saved_opt = copy_state(opt.state_dict())
     lr = state.setdefault("step lr", args.lr)
@@ -558,7 +564,7 @@ def one_step(model: Policy, opt, prep: Prepared, old_logp, adv, state: dict, arg
             group["lr"] = lr
         opt.step()
         with torch.no_grad():
-            new, ent, _ = scored(model, on, sample)
+            new, ent, _ = scored(model, measured, sample)
             log_r = new - old
             change = float(((log_r.exp() - 1) - log_r).mean())
         if change <= 2 * args.target_change or attempt == tries:
@@ -584,12 +590,14 @@ def copy_state(d):
     return d
 
 
-def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, int]]) -> dict:
-    """The most likely action on the evaluation ``(seed, deck, stake)``s; saved per update number.
+def evaluate(model: Policy, out: Path, state: dict, seeds: list[tuple[str, str, int]],
+             workers: int = 1) -> dict:
+    """The most likely action on the evaluation ``(seed, deck, stake)``s, over ``workers``
+    play processes; saved per update number.
     Each game's pack picks and hands played go to ``packs_u#####.jsonl.gz``, one line per
     game, outside the eval file the panel reads whole."""
     started = time.perf_counter()
-    rows = play(model, seeds, record=True)
+    rows = play_split(model, seeds, workers, record=True)
     with gzip.open(out / f"packs_u{state['updates']:05d}.jsonl.gz", "wt", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps({"seed": r["seed"], "won": r["won"], "ante": r["ante"],
@@ -643,8 +651,12 @@ def main() -> int:
     tr.add_argument("--decisions-per-step", type=int, default=2000,
                     help="with --branch-rate: untied decisions behind each optimiser step")
     tr.add_argument("--workers", type=int, default=1,
-                    help="processes a branch run's play is split over (1: in this one)")
+                    help="processes play is split over, for branch runs and same-seed runs "
+                         "(1: in this one)")
     tr.add_argument("--worker-threads", type=int, default=2, help="torch threads per play worker")
+    tr.add_argument("--device", default="cpu", choices=("cpu", "gpu"),
+                    help="where the network plays and learns (gpu: run from .venv-gpu; branch "
+                         "runs' play workers stay on the CPU)")
     tr.add_argument("--draws", type=int, default=4,
                     help="with --branch-rate: draws per tried step looking for another move")
     tr.add_argument("--deck", default="BLUE", choices=DECK_NAMES, type=str.upper)

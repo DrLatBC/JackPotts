@@ -18,15 +18,20 @@ from balatro_bot.jobs import read_json
 from balatro_bot.config import REPO, venv_python
 
 RL_PYTHONW = venv_python("rl", windowless=True)
+# A GPU run needs the ROCm build of torch, which lives in its own environment.
+GPU_PYTHONW = venv_python("gpu", windowless=True)
 RL_DATA = REPO / "rl" / "data"
 # The train flags the panel doesn't show: every run's, then each method's own.
 TRAIN_FIXED = ["--fade", "0", "--eval-every", "0.5", "--eval-games", "1000", "--final-check", "5000",
                "--threads", "4"]
 METHOD_FIXED = {
-    "SAME SEED": ["--plays", "4", "--seeds", "32"],
+    "SAME SEED": ["--plays", "4", "--worker-threads", "1", "--seeds", "32"],
     "BRANCHES": ["--branch-rate", "0.05"],
 }
 METHODS = list(METHOD_FIXED)
+# A GPU spends a fixed cost per round of play, so a same-seed run plays 4x as many games at
+# once there. --seeds only sets how many play side by side, not what each update holds.
+GPU_SEEDS = 128
 DECISIONS = 2000
 GAMES = 1024
 CHANGE = 0.005
@@ -35,6 +40,7 @@ OVERKILL = 0.0
 STARTS = 0.0
 POOL = 200
 WORKERS = 1
+DEVICES = ["CPU", "GPU"]
 TRAIN_ACTIVE = jobs.LIVE
 RUN_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 # A run with no status file whose log changed this recently may still be playing from
@@ -117,16 +123,20 @@ def start_choice(start: str) -> tuple[str, str]:
 
 def train_command(settings: dict) -> list[str]:
     """A new run: the panel's fields, then the fixed flags of every run and of its method.
-    Decisions per step, big starts and play workers are a branch run's own fields, games per step a
-    same-seed run's; the change limit and overkill are every run's."""
+    Decisions per step and big starts are a branch run's own fields, games per step a
+    same-seed run's; the change limit, overkill and play workers are every run's."""
     method = settings["train_method"]
     branch = (["--decisions-per-step", str(settings.get("train_decisions", DECISIONS)),
                "--start-share", str(settings.get("train_starts", STARTS)),
-               "--start-pool", str(settings.get("train_pool", POOL)),
-               "--workers", str(settings.get("train_workers", WORKERS))]
+               "--start-pool", str(settings.get("train_pool", POOL))]
               if method == "BRANCHES" else
               ["--games-per-step", str(settings.get("train_games", GAMES))])
-    return [str(RL_PYTHONW), "-m", "rl.ppo", "train", "--run", settings["train_run"],
+    branch += ["--workers", str(settings.get("train_workers", WORKERS))]
+    device = settings.get("train_device", "CPU").lower()
+    fixed = METHOD_FIXED[method]
+    if device == "gpu" and method == "SAME SEED":
+        fixed = [*fixed[:-1], str(GPU_SEEDS)]
+    return [python_for(device), "-m", "rl.ppo", "train", "--run", settings["train_run"],
             "--start", settings["train_copy"], "--hours", str(settings["train_hours"]),
             "--beta", str(settings["train_beta"]),
             "--target-change", str(settings.get("train_change", CHANGE)), "--win-bonus", str(settings["train_bonus"]),
@@ -134,7 +144,12 @@ def train_command(settings: dict) -> list[str]:
             "--overkill", str(settings.get("train_overkill", OVERKILL)),
             *(["--overkill-by-ante"] if settings.get("train_overkill_by_ante") else []),
             "--deck", settings["train_deck"], "--stake", settings["train_stake"],
-            *TRAIN_FIXED, *METHOD_FIXED[method], *branch]
+            "--device", device, *TRAIN_FIXED, *fixed, *branch]
+
+
+def python_for(device: str) -> str:
+    """The interpreter a run on ``device`` ("cpu" or "gpu") launches with."""
+    return str(GPU_PYTHONW if device == "gpu" else RL_PYTHONW)
 
 
 def _fixed_args() -> dict:
@@ -147,10 +162,10 @@ def _fixed_args() -> dict:
 
 def run_settings(args: dict) -> dict:
     """A run's method, deck, stake, win and endless bonuses, overkill (and whether it is
-    weighted by ante), change limit, (a same-seed run's) games per step and (a
-    branch run's) decisions per step, big starts and play workers from the args its state.json saved; a
-    run from before those options played same-seed on Blue/White with bonus 8 and stopped
-    at its win."""
+    weighted by ante), change limit, (a same-seed run's) games per step, (a branch
+    run's) decisions per step and big starts, its play workers and the device it learns on,
+    from the args its state.json saved; a run from before those options played same-seed on
+    Blue/White with bonus 8 in one process on the CPU and stopped at its win."""
     branch = bool(args.get("branch_rate"))
     return {"method": "BRANCHES" if branch else "SAME SEED",
             "deck": args.get("deck", "BLUE"), "stake": args.get("stake", "WHITE"),
@@ -161,7 +176,8 @@ def run_settings(args: dict) -> dict:
             "games per step": None if branch else args.get("games_per_step", GAMES),
             "start share": args.get("start_share", STARTS) if branch else None,
             "start pool": args.get("start_pool", POOL) if branch else None,
-            "workers": args.get("workers", WORKERS) if branch else None}
+            "workers": args.get("workers", WORKERS),
+            "device": args.get("device", "cpu").upper()}
 
 
 def resume_command(saved_args: dict, hours: float | None = None) -> list[str]:
@@ -175,7 +191,7 @@ def resume_command(saved_args: dict, hours: float | None = None) -> list[str]:
     args = {**_fixed_args(), **saved_args}
     if hours is not None:
         args["hours"] = hours
-    cmd = [str(RL_PYTHONW), "-m", "rl.ppo", "train"]
+    cmd = [python_for(args.get("device", "cpu")), "-m", "rl.ppo", "train"]
     for key, value in args.items():
         if key in ("cmd", "resume"):
             continue

@@ -38,16 +38,22 @@ from jackdaw.env.observation import (
     NUM_CENTER_KEYS,
 )
 
-from rl.dataset import Examples, bits_to_cards
+from rl.dataset import D_GLOB_EXTRA, Examples, bits_to_cards
+from rl.text import D_TEXT, table as text_table
 from rl.features import (
     AURA_ID,
     CONSUMABLE,
+    D_CARD_EXTRA,
+    D_JOKER_EXTRA,
+    D_PLAY,
     D_ROUND,
     ENTITY_LIST,
     ENTITY_SLOT,
     ENTITY_TYPES,
     HAND,
     HAND_EDITION,
+    HAND_TYPES,
+    JOKER,
     PACK,
     SHOP,
 )
@@ -57,17 +63,27 @@ VALUE_SCALE = 8.0
 """The value head predicts points / VALUE_SCALE, so its targets stay near 0 to 2."""
 BEST_HAND = 13
 """The column of a hand card's row that marks it as part of the best hand."""
-D_RUN = D_GLOBAL + D_ROUND
-"""The run token's input: the observation's global row, then the round columns."""
+D_RUN = D_GLOBAL + D_ROUND + D_GLOB_EXTRA
+"""The run token's input: the observation's global row, the round columns, then the draw
+pile and this ante's boss (``rl.features.deck_facts``, ``upcoming_boss``)."""
 PLAY, DISCARD = int(ActionType.PlayHand), int(ActionType.Discard)
 USE, PICK = int(ActionType.UseConsumable), int(ActionType.PickPackCard)
 
 # Where each list's numbers sit in a token's feature vector: its observation row,
 # then three more numbers for consumables and pack cards (needs targets, min and max
 # targets) and for shop items (card, voucher or booster).
+# Every token then ends with what jokers make of a playing card (hand and pack cards) and
+# a joker's target (jokers), each zero elsewhere: columns added after the first saves,
+# so they sit last and a saved network takes them with zero weights.
 _WIDTHS = (D_PLAYING_CARD, D_JOKER, D_CONSUMABLE + 3, D_SHOP + 3, D_PLAYING_CARD + 3)
 _AT = np.concatenate([[0], np.cumsum(_WIDTHS)])
-D_TOKEN = int(_AT[-1])
+CARD_EXTRA_AT = int(_AT[-1])
+JOKER_EXTRA_AT = CARD_EXTRA_AT + D_CARD_EXTRA
+D_TOKEN = JOKER_EXTRA_AT + D_JOKER_EXTRA
+D_PLAY_IN = 7
+"""Per play the card head reads (``play_inputs``): log chips, log mult, log total, log of
+total over the chips still needed, whether it clears the blind, scoring cards / 5, and
+whether the kernel scored it."""
 _SEAL_COLUMN = 5
 """The column of a playing card's observation row that holds its seal."""
 _LISTS = ("hand", "joker", "cons", "shop", "pack")
@@ -96,8 +112,14 @@ class Subsets:
             self.bits[row] = sum(1 << c for c in cards)
             self.size[row] = len(cards)
         self.index = {int(b): row for row, b in enumerate(self.bits)}
-        self.member_t = torch.from_numpy(self.member)
-        self.size_t = torch.from_numpy(self.size)
+        self._on: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
+
+    def tensors(self, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+        """``member`` and ``size`` as tensors on ``device``."""
+        if device not in self._on:
+            self._on[device] = (torch.from_numpy(self.member).to(device),
+                                torch.from_numpy(self.size).to(device))
+        return self._on[device]
 
     @classmethod
     def of(cls, n: int) -> "Subsets":
@@ -158,6 +180,10 @@ class Prepared:
                 self.cats[at, 6] = np.rint(rows[:, _SEAL_COLUMN] * 4)
             else:
                 self.cats[at, 1] = np.rint(rows[:, 0] * NUM_CENTER_KEYS)
+            if li in (HAND, PACK):
+                self.feat[at, CARD_EXTRA_AT:JOKER_EXTRA_AT] = a["hand_extra" if li == HAND else "pack_card_extra"]
+            elif li == JOKER:
+                self.feat[at, JOKER_EXTRA_AT:D_TOKEN] = a["joker_extra"]
             if li == HAND:
                 self.card_bits = _bits(a["card_mask"], example, within, n)
                 self.plain_bits = _bits(rows[:, HAND_EDITION] == 0, example, within, n)
@@ -188,6 +214,7 @@ class Prepared:
         self.act_cards = a["act_cards"].astype(np.int64)
         self.forced = a["forced"].astype(np.int64)
         self.zeroed, self.zeroed_at = a["zeroed"].astype(np.int64), ex.start["zeroed"]
+        self.plays, self.play_bits, self.plays_at = a["plays"], a["play_bits"], ex.start["plays"]
 
     # -- per batch ---------------------------------------------------------------
 
@@ -201,20 +228,22 @@ class Prepared:
             out.feat[cards, int(_AT[li]) + _SEAL_COLUMN] = 0.0
         return out
 
-    def tokens(self, idx: np.ndarray) -> dict[str, torch.Tensor]:
-        """The network's input for the examples ``idx``."""
+    def tokens(self, idx: np.ndarray, device: torch.device | None = None) -> dict[str, torch.Tensor]:
+        """The network's input for the examples ``idx``, on ``device`` (the CPU by default)."""
         lens = self.tok_len[idx]
         width = max(int(lens.max()), 1)
         pos = np.arange(width)[None, :]
         real = pos < lens[:, None]
         at = np.where(real, self.tok_start[idx][:, None] + pos, len(self.feat) - 1)
-        return {
-            "glob": torch.from_numpy(np.concatenate([self.ex["glob"][idx], self.ex["round"][idx]], 1)),
-            "feat": torch.from_numpy(self.feat[at]),
-            "cats": torch.from_numpy(self.cats[at].astype(np.int64)),
-            "pad": torch.from_numpy(~real),
-            "type_mask": torch.from_numpy(self.ex["type_mask"][idx]),
+        out = {
+            "glob": np.concatenate([self.ex["glob"][idx], self.ex["round"][idx],
+                                    self.ex["glob_extra"][idx]], 1),
+            "feat": self.feat[at],
+            "cats": self.cats[at].astype(np.int64),
+            "pad": ~real,
+            "type_mask": self.ex["type_mask"][idx],
         }
+        return {k: torch.from_numpy(v).to(device) for k, v in out.items()}
 
     def entity_base(self, idx: np.ndarray, types: np.ndarray) -> np.ndarray:
         """The token position of item 0 for each example's action type."""
@@ -264,6 +293,32 @@ class Prepared:
             selectable[rows[aura]] &= self.plain_bits[ex_rows[aura]]
         return has, low, high, selectable
 
+    def play_inputs(self, examples: np.ndarray, plays: np.ndarray, subsets: "Subsets"):
+        """For each of ``examples`` and each of ``subsets``' selections: ``D_PLAY_IN``
+        numbers and the hand type (``HAND_TYPES`` index + 1, 0 for none), from the kernel's
+        scores of the example's legal plays. Only rows where ``plays`` is true (a play, not
+        a discard or a target pick) get them; the rest stay zero."""
+        feats = np.zeros((len(examples), len(subsets.bits), D_PLAY_IN), np.float32)
+        types = np.zeros((len(examples), len(subsets.bits)), np.int64)
+        for k in np.flatnonzero(plays):
+            e = examples[k]
+            lo, hi = self.plays_at[e], self.plays_at[e + 1]
+            if lo == hi:
+                continue
+            rows = np.array([subsets.index.get(int(b), -1) for b in self.play_bits[lo:hi]])
+            found = rows >= 0
+            p = self.plays[lo:hi][found]
+            rows = rows[found]
+            hand, scoring = p[:, 0], p[:, 4]
+            chips, mult, total, need = p[:, [1, 2, 3, 5]].T
+            types[k, rows] = hand.astype(np.int64)
+            feats[k, rows] = np.stack([
+                np.log1p(chips) / 10, np.log1p(mult) / 10, np.log1p(total) / 10,
+                np.clip(np.log1p(total) - np.log1p(need), -5, 5) / 5,
+                (total >= need).astype(np.float32), scoring / 5, np.ones_like(total),
+            ], 1)
+        return feats, types
+
 
 class Policy(nn.Module):
     def __init__(self, width: int = 128, layers: int = 2, heads: int = 4, dropout: float = 0.0):
@@ -288,10 +343,22 @@ class Policy(nn.Module):
             nn.ReLU(), nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 1)
         )
         self.value_head = nn.Sequential(nn.Linear(width, width), nn.ReLU(), nn.Linear(width, 1))
+        # Added after the first saves, so registered last; each starts at zero, so a saved
+        # network acts as it did until training moves them.
+        self.register_buffer("text", torch.from_numpy(text_table()))
+        self.text_in = nn.Linear(D_TEXT, width, bias=False)
+        self.hand_embed = nn.Embedding(len(HAND_TYPES) + 1, width, padding_idx=0)
+        self.play_in = nn.Linear(D_PLAY_IN, width, bias=False)
+        for added in (self.text_in.weight, self.hand_embed.weight, self.play_in.weight):
+            nn.init.zeros_(added)
+
+    @property
+    def device(self) -> torch.device:
+        return self.type_head.weight.device
 
     def encode(self, t: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         """The run token and the item tokens after the transformer."""
-        x = self.token_in(t["feat"])
+        x = self.token_in(t["feat"]) + self.text_in(self.text[t["cats"][..., 1]])
         for column, embed in enumerate(self.embed):
             x = x + embed(t["cats"][..., column])
         x = torch.cat([self.run_in(t["glob"])[:, None, :], x], 1)
@@ -313,38 +380,71 @@ class Policy(nn.Module):
         scores = torch.einsum("bld,bd->bl", tokens, query) / self.width ** 0.5
         return scores.masked_fill(~mask, -torch.inf)
 
-    def set_logits(self, run, hand, types, item, subsets: Subsets, legal) -> torch.Tensor:
+    def set_logits(self, run, hand, types, item, subsets: Subsets, legal, play) -> torch.Tensor:
         """A score for every selection of the hand's cards. ``item`` is the token the
-        action points at (zeros when it points at none)."""
+        action points at (zeros when it points at none); ``play`` is each selection's
+        kernel numbers and hand type as a play (``Prepared.play_inputs``)."""
         cards = self.card_in(hand)
-        pooled = torch.einsum("sn,bnd->bsd", subsets.member_t, cards)
+        member, size = subsets.tensors(cards.device)
+        pooled = torch.einsum("sn,bnd->bsd", member, cards)
         context = self.set_context(torch.cat([run, self.type_embed(types), item], -1))
-        x = pooled + context[:, None, :] + self.size_embed(subsets.size_t)[None, :, :]
+        feats, hands = play
+        x = (pooled + context[:, None, :] + self.size_embed(size)[None, :, :]
+             + self.play_in(feats) + self.hand_embed(hands))
         return self.set_score(x).squeeze(-1).masked_fill(~legal, -torch.inf)
+
+
+def pick_device(name: str) -> torch.device:
+    """``"cpu"``, or for ``"gpu"`` the first GPU that runs a kernel: a Ryzen's built-in
+    graphics is listed as a GPU too, and a ROCm build made for another chip fails on it."""
+    if name == "cpu":
+        return torch.device("cpu")
+    for i in range(torch.cuda.device_count() if torch.cuda.is_available() else 0):
+        dev = torch.device("cuda", i)
+        try:
+            (torch.ones(2, device=dev) * 2).sum().item()
+            return dev
+        except RuntimeError:
+            continue
+    raise SystemExit("no usable GPU: run from .venv-gpu (docs/installation.md), or pass --device cpu")
 
 
 def _pad_columns(t: torch.Tensor, width: int) -> torch.Tensor:
     return torch.cat([t, t.new_zeros(*t.shape[:-1], width - t.shape[-1])], -1)
 
 
+ADDED = ("text", "text_in.", "hand_embed.", "play_in.")
+"""State keys a network saved before them lacks; they keep their zero start (``text`` is
+read from ``rl.text``)."""
+
+
 def widen_inputs(state: dict) -> dict:
-    """A saved network state whose run input is narrower than ``D_RUN``, with zero
-    weights on the missing columns: the network acts exactly as saved until training
-    moves them."""
-    w = state.get("run_in.0.weight")
-    if w is None or w.shape[1] >= D_RUN:
-        return state
-    return {**state, "run_in.0.weight": _pad_columns(w, D_RUN)}
+    """A saved network state whose run or token input is narrower than ``D_RUN`` or
+    ``D_TOKEN``, with zero weights on the missing columns: the network acts exactly as
+    saved until training moves them."""
+    out = dict(state)
+    for key, width in (("run_in.0.weight", D_RUN), ("token_in.weight", D_TOKEN)):
+        w = out.get(key)
+        if w is not None and w.shape[1] < width:
+            out[key] = _pad_columns(w, width)
+    return out
 
 
-def widen_optimizer(opt: torch.optim.Optimizer) -> None:
-    """Optimizer moments loaded for a narrower run input, padded with zeros to the
-    parameters' shapes."""
-    for group in opt.param_groups:
-        for p in group["params"]:
-            for key, v in opt.state.get(p, {}).items():
-                if torch.is_tensor(v) and v.dim() == p.dim() and v.shape != p.shape:
-                    opt.state[p][key] = _pad_columns(v, p.shape[-1])
+def widen_optimizer_state(saved: dict, opt: torch.optim.Optimizer) -> dict:
+    """An optimizer state saved before the network gained parameters, made to fit ``opt``:
+    the parameters registered since (``ADDED``, always last) join its one group with no
+    moments yet, and moments of a widened input are padded with zeros."""
+    params = opt.param_groups[0]["params"]
+    group = saved["param_groups"][0]
+    have = len(group["params"])
+    group = {**group, "params": list(group["params"]) + list(range(have, len(params)))}
+    state = {}
+    for i, moments in saved["state"].items():
+        p = params[int(i)]
+        state[i] = {k: _pad_columns(v, p.shape[-1])
+                    if torch.is_tensor(v) and v.dim() == p.dim() and v.shape != p.shape else v
+                    for k, v in moments.items()}
+    return {"state": state, "param_groups": [group]}
 
 
 def set_groups(prep: Prepared, idx, rows, types, entities):
@@ -366,25 +466,40 @@ def set_groups(prep: Prepared, idx, rows, types, entities):
         yield rows[pick], subsets, legal
 
 
+def play_tensors(prep: Prepared, examples: np.ndarray, types: np.ndarray, subsets: Subsets,
+                 device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+    """``Prepared.play_inputs`` for a group of examples, on ``device``: the kernel's
+    numbers for the selections of the examples whose action is a play."""
+    feats, hands = prep.play_inputs(examples, types == PLAY, subsets)
+    return on(device, feats), on(device, hands)
+
+
 def item_tokens(tokens: torch.Tensor, rows, position) -> torch.Tensor:
     """The token each of ``rows`` points at; zeros where ``position`` is negative."""
-    position = torch.as_tensor(position)
-    picked = tokens[torch.as_tensor(rows), position.clamp(min=0)]
+    position = torch.as_tensor(position, device=tokens.device)
+    picked = tokens[torch.as_tensor(rows, device=tokens.device), position.clamp(min=0)]
     return picked * (position >= 0)[:, None]
+
+
+def on(device: torch.device, a: np.ndarray) -> torch.Tensor:
+    """A numpy array as a tensor on ``device``."""
+    return torch.from_numpy(np.ascontiguousarray(a)).to(device)
 
 
 def _pick(logits: torch.Tensor, generator: torch.Generator | None) -> tuple[np.ndarray, torch.Tensor]:
     """Per row, the top choice, or one drawn in proportion to its probability when a
-    ``generator`` is given; with the chosen entry's log-probability."""
+    ``generator`` is given; with the chosen entry's log-probability. Draws happen on the
+    CPU, where the generator lives, so a seeded run draws alike on every device."""
     if generator is None:
         chosen = logits.argmax(-1)
     else:
-        chosen = torch.multinomial(torch.softmax(logits, -1), 1, generator=generator).squeeze(-1)
-    return chosen.numpy(), _taken(logits, chosen)
+        probs = torch.softmax(logits, -1).cpu()
+        chosen = torch.multinomial(probs, 1, generator=generator).squeeze(-1).to(logits.device)
+    return chosen.cpu().numpy(), _taken(logits, chosen)
 
 
 def _taken(logits: torch.Tensor, chosen: torch.Tensor) -> torch.Tensor:
-    return torch.log_softmax(logits, -1).gather(-1, chosen[:, None]).squeeze(-1)
+    return torch.log_softmax(logits, -1).gather(-1, chosen.to(logits.device)[:, None]).squeeze(-1)
 
 
 @torch.no_grad()
@@ -395,11 +510,11 @@ def act(model: Policy, prep: Prepared, idx: np.ndarray | None = None,
     from the policy. Returns the actions, their log-probabilities and the value in
     points."""
     idx = np.arange(prep.n) if idx is None else idx
-    t = prep.tokens(idx)
+    t = prep.tokens(idx, model.device)
     run, tokens = model.encode(t)
     types, logp = _pick(model.type_logits(run, t["type_mask"]), generator)
     actions, logp = _complete(model, prep, idx, run, tokens, types, logp, generator)
-    return actions, logp.numpy(), model.value(run).numpy() * VALUE_SCALE
+    return actions, logp.cpu().numpy(), model.value(run).cpu().numpy() * VALUE_SCALE
 
 
 def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray,
@@ -408,6 +523,7 @@ def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray
     """Each row's action of type ``types[row]``: its item, then its cards. ``logp`` comes
     in as the types' log-probabilities and goes out as the whole actions'. With ``fixed``,
     each row's item, and its cards where the fixed move gives them, are that move's."""
+    dev = run.device
     entities = np.full(len(idx), -1, np.int64)
     position = np.full(len(idx), -1, np.int64)
     rows = np.flatnonzero(_TYPE_LIST[types] >= 0)
@@ -415,16 +531,14 @@ def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray
         mask = prep.entity_mask(idx[rows], types[rows], tokens.shape[1])
         if not mask.any(1).all():
             raise RuntimeError("an action type is legal but none of its items is")
-        logits = model.entity_logits(
-            run[rows], tokens[rows], torch.from_numpy(types[rows]), torch.from_numpy(mask)
-        )
+        logits = model.entity_logits(run[rows], tokens[rows], on(dev, types[rows]), on(dev, mask))
         base = prep.entity_base(idx[rows], types[rows])
         if fixed is None:
             position[rows], item_logp = _pick(logits, generator)
         else:
             position[rows] = base + np.array([fixed[r].entity_target for r in rows], np.int64)
             item_logp = _taken(logits, torch.from_numpy(position[rows]))
-        logp[rows] += item_logp
+        logp[on(dev, rows)] += item_logp
         entities[rows] = position[rows] - base
     cards: dict[int, tuple[int, ...]] = {}
     every = np.arange(len(idx))
@@ -433,8 +547,9 @@ def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray
             raise RuntimeError("an action selects cards but no selection is legal")
         n = subsets.member.shape[1]
         logits = model.set_logits(
-            run[group], tokens[group, :n], torch.from_numpy(types[group]),
-            item_tokens(tokens, group, position[group]), subsets, torch.from_numpy(legal),
+            run[group], tokens[group, :n], on(dev, types[group]),
+            item_tokens(tokens, group, position[group]), subsets, on(dev, legal),
+            play_tensors(prep, idx[group], types[group], subsets, dev),
         )
         chosen, set_logp = _pick(logits, generator)
         given = [k for k, row in enumerate(group)
@@ -444,7 +559,7 @@ def _complete(model: Policy, prep: Prepared, idx, run, tokens, types: np.ndarray
             for k in given:
                 chosen[k] = bits.index(sum(1 << c for c in fixed[group[k]].card_target))
             set_logp = _taken(logits, torch.from_numpy(chosen))
-        logp[group] += set_logp
+        logp[on(dev, group)] += set_logp
         for row, best in zip(group, chosen):
             cards[int(row)] = bits_to_cards(int(subsets.bits[best]))
     actions = [
@@ -475,15 +590,15 @@ class Weighed:
 def weigh(model: Policy, prep: Prepared, i: int = 0, top: int = 3) -> Weighed:
     """Example ``i`` as the model weighs it, with the options of its ``top`` likeliest
     action types."""
-    t = prep.tokens(np.array([i]))
+    t = prep.tokens(np.array([i]), model.device)
     run, tokens = model.encode(t)
     type_logp = torch.log_softmax(model.type_logits(run, t["type_mask"]), -1)[0]
-    probs = type_logp.exp()
+    probs = type_logp.exp().cpu()
     order = torch.argsort(probs, descending=True, stable=True)
     order = order[probs[order] > 0][:top].numpy()
     k = len(order)
     actions, logp = _complete(model, prep, np.full(k, i), run.expand(k, -1),
-                              tokens.expand(k, -1, -1), order, torch.zeros(k), None)
+                              tokens.expand(k, -1, -1), order, run.new_zeros(k), None)
     return Weighed(
         value=float(model.value(run)[0]) * VALUE_SCALE,
         types={int(ty): float(probs[ty]) for ty in torch.nonzero(probs > 0).flatten()},
@@ -497,12 +612,12 @@ def complete(model: Policy, prep: Prepared, idx: np.ndarray,
     """Per example ``idx[row]``, the move ``moves[row]`` with its cards filled in where it
     gives none and needs some (the policy's likeliest), and the whole move's
     log-probability."""
-    t = prep.tokens(idx)
+    t = prep.tokens(idx, model.device)
     run, tokens = model.encode(t)
     types = np.array([m.action_type for m in moves], np.int64)
     logp = _taken(model.type_logits(run, t["type_mask"]), torch.from_numpy(types))
     actions, logp = _complete(model, prep, idx, run, tokens, types, logp, None, fixed=moves)
-    return actions, logp.numpy()
+    return actions, logp.cpu().numpy()
 
 
 def choose(model: Policy, prep: Prepared, idx: np.ndarray | None = None) -> list[FactoredAction]:

@@ -11,7 +11,7 @@ from jackdaw.env.observation import D_GLOBAL
 
 from rl import dataset
 from rl.features import BOSS_KEYS, D_ROUND, HAND_TYPES, round_facts
-from rl.model import D_RUN, Policy, widen_inputs, widen_optimizer
+from rl.model import ADDED, D_RUN, Policy, widen_inputs, widen_optimizer_state
 
 
 def mouth_game() -> Game:
@@ -52,22 +52,27 @@ def test_a_network_saved_without_the_round_columns_ignores_them():
     model = Policy(width=16, layers=1)
     model.load_state_dict(widen_inputs(saved))
     glob = torch.rand(4, D_GLOBAL)
-    plain = model.run_in(torch.cat([glob, torch.zeros(4, D_ROUND)], 1))
-    with_round = model.run_in(torch.cat([glob, torch.ones(4, D_ROUND)], 1))
+    later = D_RUN - D_GLOBAL
+    plain = model.run_in(torch.cat([glob, torch.zeros(4, later)], 1))
+    with_round = model.run_in(torch.cat([glob, torch.ones(4, later)], 1))
     assert torch.equal(plain, with_round)
     narrow = torch.nn.functional.linear(glob, saved["run_in.0.weight"], saved["run_in.0.bias"])
-    assert torch.allclose(model.run_in[0](torch.cat([glob, torch.ones(4, D_ROUND)], 1)), narrow)
+    assert torch.allclose(model.run_in[0](torch.cat([glob, torch.ones(4, later)], 1)), narrow, atol=1e-6)
 
 
-def test_optimizer_moments_for_the_narrow_input_are_padded():
+def test_an_optimizer_saved_before_the_networks_later_parts_fits_it():
     model = Policy(width=16, layers=1)
-    opt = torch.optim.Adam(model.parameters())
+    old = [p for name, p in model.named_parameters() if not name.startswith(ADDED)]
     weight = model.run_in[0].weight
-    opt.state[weight] = {"step": torch.tensor(3.0), "exp_avg": torch.ones(16, D_GLOBAL),
-                         "exp_avg_sq": torch.ones(16, D_GLOBAL)}
-    widen_optimizer(opt)
+    at = next(i for i, p in enumerate(old) if p is weight)
+    saved = {"state": {at: {"step": torch.tensor(3.0), "exp_avg": torch.ones(16, D_GLOBAL),
+                            "exp_avg_sq": torch.ones(16, D_GLOBAL)}},
+             "param_groups": [{**torch.optim.Adam(old).state_dict()["param_groups"][0]}]}
+    opt = torch.optim.Adam(model.parameters())
+    opt.load_state_dict(widen_optimizer_state(saved, opt))
     assert opt.state[weight]["exp_avg"].shape == (16, D_RUN)
     assert not opt.state[weight]["exp_avg"][:, D_GLOBAL:].any()
+    assert len(opt.param_groups[0]["params"]) == len(list(model.parameters()))
 
 
 def test_examples_without_round_columns_read_as_zeros(shard):

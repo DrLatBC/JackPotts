@@ -35,5 +35,6 @@ sim/runtime/
 
 # Imitation model: its environment, the simulator wheel, converted examples and trained models
 .venv-rl/
+.venv-gpu/
 sim/wheels/
 rl/data/

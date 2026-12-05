@@ -87,13 +87,15 @@ def test_stored_log_probabilities_are_the_ones_learning_recomputes(model, batch)
         assert np.allclose(logp, stored, atol=1e-5)
 
 
-def test_main_lines_score_their_antes_and_the_win_bonus(model):
+def test_main_lines_score_their_blinds_and_the_win_bonus(model):
     bp = BranchPlay("test-points", seed=1, rate=0.0, mains=2)
     bp._pairs, bp._states, bp._finished, bp._resolved = [], [], [], []
     while len(bp._finished) < 2:
         bp._tick(model)
     for g in bp._finished:
-        assert g["points"] == g["ante"] - 1 + (8.0 if g["won"] else 0.0)
+        # A third per blind beaten: every earlier ante's three, then 0 to 2 of the last.
+        thirds = round(3 * (g["points"] - (8.0 if g["won"] else 0.0)))
+        assert thirds - 3 * (g["ante"] - 1) in ((0,) if g["won"] else (0, 1, 2))
 
 
 def test_an_endless_bonus_plays_won_games_on():

@@ -21,7 +21,7 @@ def test_a_start_is_a_copy_by_name_or_a_save_by_path(tmp_path):
 
 @pytest.fixture
 def check_run(tmp_path, monkeypatch):
-    """A run folder, a status that goes nowhere, and play() that scores each seed by
+    """A run folder, a status that goes nowhere, and play_split() that scores each seed by
     which model played it, counting the games: each wins the first seed and plays it on
     into endless mode, the model to ante 12, the start to ante 10."""
     monkeypatch.setattr(ppo, "report", lambda status, **changes: status.update(changes))
@@ -29,7 +29,7 @@ def check_run(tmp_path, monkeypatch):
     torch.manual_seed(0)
     start, model = Policy(width=32, layers=1), Policy(width=32, layers=1)
 
-    def play(policy, seeds, endless=False):
+    def play(policy, seeds, workers, endless=False):
         assert endless
         calls.append((policy, len(seeds)))
         ante = 5 if policy is model else 3
@@ -38,7 +38,7 @@ def check_run(tmp_path, monkeypatch):
                         "endless cut": None})
         return rows
 
-    monkeypatch.setattr(ppo, "play", play)
+    monkeypatch.setattr(ppo, "play_split", play)
     return tmp_path, start, model, calls
 
 

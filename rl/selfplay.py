@@ -198,6 +198,17 @@ class SelfPlay:
         ``repeat`` above 1, each new seed is played that many times in a row (games
         ``k * repeat`` to ``k * repeat + repeat - 1`` share a seed); only the policy's
         draws differ between them."""
+        groups = -(-total // repeat)
+        numbers = list(range(self.next_seed, self.next_seed + groups))
+        self.next_seed += groups
+        return self.games_on(model, numbers, parallel, repeat, total)
+
+    def games_on(self, model: Policy, numbers: list[int], parallel: int, repeat: int,
+                 total: int | None = None) -> Games:
+        """Each training seed ``train_seed(run, n)`` of ``numbers`` played ``repeat`` times
+        in a row (``total`` games in all, the last seed's plays cut short when it is not a
+        multiple), ``parallel`` at a time."""
+        total = len(numbers) * repeat if total is None else total
         writer = dataset.ShardWriter()
         writer.start_game("", "", self.deck, self.stake)
         self.slots = []
@@ -212,8 +223,7 @@ class SelfPlay:
         while started < total or self.slots:
             while started < total and len(self.slots) < parallel:
                 if started % repeat == 0:
-                    seed = train_seed(self.run, self.next_seed)
-                    self.next_seed += 1
+                    seed = train_seed(self.run, numbers[started // repeat])
                 self.slots.append(self._new_game(seed))
                 game_of_slot.append(started)
                 results.append(None)
