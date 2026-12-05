@@ -570,12 +570,17 @@ pub fn joker_effect(index: usize, s: &mut Scoring, rolls: &mut Option<&mut dyn R
                 s.mult *= ab.extra.unwrap_or(3.0);
             }
         }
-        "j_bootstraps" => s.mult += ab.mult.unwrap_or(2.0) * floor_div(s.money, ab.dollars.unwrap_or(5.0)),
+        "j_bootstraps" => {
+            let steps = floor_div(s.money, ab.dollars.unwrap_or(5.0));
+            if steps >= 1.0 {
+                s.mult += ab.mult.unwrap_or(2.0) * steps;
+            }
+        }
         "j_swashbuckler" => {
             let others: f64 = jokers.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, j)| j.sell).sum();
             s.mult += others;
         }
-        "j_bull" => s.chips += ab.extra.unwrap_or(2.0) * s.money,
+        "j_bull" => s.chips += ab.extra.unwrap_or(2.0) * s.money.max(0.0),
         "j_stuntman" => s.chips += ab.chip_mod.unwrap_or(250.0),
         "j_wee" => {
             let twos = s.scoring.iter().filter(|c| !c.debuffed() && c.rank == 2).count() as f64;
