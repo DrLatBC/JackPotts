@@ -1,5 +1,5 @@
-"""Game servers on their own: the interpreter rule, stall timeouts, version tags, the
-commands each adapter starts, the profile it plays in and the health reply."""
+"""The live game on its own: the command it starts, the profile it plays in and its
+health check."""
 
 import socket
 import zipfile
@@ -8,8 +8,7 @@ import zlib
 import pytest
 
 from balatro_bot import game_server
-from balatro_bot.config import venv_python
-from balatro_bot.game_server import Jackdaw, LiveGame, read_health
+from balatro_bot.game_server import LiveGame
 
 
 @pytest.fixture
@@ -18,19 +17,7 @@ def install(monkeypatch):
         monkeypatch.setitem(game_server.INSTALL.__dict__, path, path)
 
 
-def test_every_bot_runs_on_the_bot_environment():
-    assert Jackdaw().bot_python() == LiveGame().bot_python() == venv_python("bot")
-
-
-def test_a_stuck_bot_is_given_ten_minutes_live_and_one_on_the_simulator():
-    assert (LiveGame.stall_timeout, Jackdaw.stall_timeout) == (600, 60)
-
-
-def test_simulator_batches_tag_their_code_version():
-    assert (LiveGame.version_tag, Jackdaw.version_tag) == ("", "+jackdaw")
-
-
-def test_a_batch_game_is_headless_and_fast(install):
+def test_a_hidden_game_is_headless_and_fast(install):
     assert LiveGame().command(12346) == ["balatrobot_path", "serve", "--port", "12346", "--love-path",
                                          "love_path", "--lovely-path", "lovely_path", "--headless", "--fast"]
     assert "--headless" not in LiveGame(visible=True).command(12346)
@@ -56,29 +43,13 @@ def test_a_live_game_with_a_log_writes_its_output_there(tmp_path, monkeypatch, i
     assert seen["env"]["APPDATA"] == str(tmp_path)
 
 
-def test_the_simulator_serves_the_adapter_in_isolated_mode():
-    cmd = Jackdaw(python="jackdaw-python").command(12371)
-    assert cmd == ["jackdaw-python", "-I", str(game_server.JACKDAW_ADAPTER), "--port", "12371"]
-    assert game_server.JACKDAW_ADAPTER.name == "serve.py" and game_server.JACKDAW_ADAPTER.exists()
-    assert not Jackdaw(python="missing-python").available()
-
-
 def test_health_is_whether_the_port_accepts_connections():
     with socket.socket() as sock:
         sock.bind(("localhost", 0))
         sock.listen()
         port = sock.getsockname()[1]
-        assert LiveGame().health(port) and Jackdaw().health(port)
+        assert LiveGame().health(port)
     assert not LiveGame().health(port)
-
-
-def test_only_the_simulator_says_its_responses_are_settled():
-    jackdaw = read_health({"status": "ok", "simulator": "jackdaw", "simulator_version": "0.2.6"})
-    assert (jackdaw.settled, jackdaw.simulator) == (True, "jackdaw 0.2.6")
-    assert read_health({"status": "ok", "simulator": "jackdaw"}).simulator == "jackdaw"
-    live = read_health({"status": "ok"})
-    assert (live.settled, live.simulator) == (False, "")
-    assert not read_health(None).settled
 
 
 GAME_LUA = '''

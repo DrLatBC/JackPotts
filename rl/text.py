@@ -36,7 +36,6 @@ def table() -> np.ndarray:
 
 # -- building the table from the game's own files ------------------------------------
 
-GAME = Path(r"G:\SteamLibrary\steamapps\common\Balatro\Balatro.exe")
 MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 SECTIONS = {"Joker": "Joker", "Tarot": "Tarot", "Planet": "Planet", "Spectral": "Spectral",
             "Voucher": "Voucher", "Back": "Back", "Enhanced": "Enhanced", "Edition": "Edition",
@@ -165,10 +164,14 @@ def card_texts() -> dict[str, str]:
     """Every Jackdaw center's description as plain text: ``"<set> <name>: <text>"``, the
     game's formatting removed and each ``#n#`` filled from the card's config, or ``N``
     where the value depends on the run."""
+    import os
     import re
     import zipfile
     from jackdaw.engine.data import load
-    with zipfile.ZipFile(GAME) as z:
+    game = os.environ.get("BALATRO_EXE")
+    if not game:
+        raise FileNotFoundError("Set BALATRO_EXE to the path of your Balatro.exe.")
+    with zipfile.ZipFile(game) as z:
         lua = z.read("localization/en-us.lua").decode("utf-8")
         code = [z.read(f).decode("utf-8") for f in ("card.lua", "functions/common_events.lua")]
     desc, args = descriptions(lua), loc_vars(code)

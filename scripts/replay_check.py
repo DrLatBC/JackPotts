@@ -1,6 +1,6 @@
 """Replay saved simulator games and check each ends where the bot's game did.
 
-    .venv-jackdaw\\Scripts\\python.exe scripts/replay_check.py bot_log/12346/replay_185.jsonl.gz [...]
+    .venv-rl\\Scripts\\python.exe scripts/replay_check.py bot_log/12346/replay_185.jsonl.gz [...]
 
 Run it with the simulator's interpreter: it needs Jackdaw, and of the bot only the
 replay file reader.

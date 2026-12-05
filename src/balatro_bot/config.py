@@ -1,5 +1,5 @@
-"""Configuration for the supervisor and bot processes: the repo's paths, the
-interpreter each job runs on, and the game install. Standard library only: the
+"""Configuration: the repo's paths, the interpreter each job runs on, and the game
+install. Standard library only: the
 learning run imports it from .venv-rl."""
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 LOG_DIR = REPO / "bot_log"
-WINS_DIR = LOG_DIR / "wins"
 # Each live-game instance's own Balatro save folder (game_server.ensure_isolated_profile).
 PROFILES_DIR = REPO / "profiles"
 
@@ -40,14 +39,13 @@ _load_env_local()
 # Each environment's folder under the repo, and the variable that overrides its interpreter.
 _VENVS = {
     "bot": (".venv", None),
-    "jackdaw": (".venv-jackdaw", "JACKDAW_PYTHON"),
     "rl": (".venv-rl", None),
     "gpu": (".venv-gpu", None),
 }
 
 
 def venv_python(name: str, windowless: bool = False) -> str:
-    """The interpreter of one of the repo's environments ("bot", "jackdaw", "rl", "gpu").
+    """The interpreter of one of the repo's environments ("bot", "rl", "gpu").
 
     The path is returned whether or not it exists; callers that can do without an
     environment check. The bot environment is the exception: a worktree checkout has
@@ -128,19 +126,11 @@ def _default_balatrobot_path() -> str:
 
 
 @dataclass
-class SupervisorConfig:
-    base_port: int = 12346
-    health_timeout: float = 30.0
-    restart_cooldown: float = 30.0
-    rapid_restart_window: float = 60.0
-    rapid_restart_limit: int = 3
-    server_startup_wait: float = 15.0
-    server_stagger: float = 3.0
-    bot_stagger: float = 2.0
-    poll_interval: float = 5.0
+class GameInstall:
+    """Where Balatro, Lovely and the balatrobot fork's server are installed."""
 
-    # Resolved on first use, so importing a module that holds a config (and the
-    # simulator, which never starts the game) works on a machine without Balatro.
+    # Resolved on first use, so importing a module that holds one works on a machine
+    # without Balatro.
     @cached_property
     def love_path(self) -> str:
         return _default_love_path()

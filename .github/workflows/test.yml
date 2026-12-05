@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -e ".[dev,runtime]"
+      - run: pip install -e ".[dev]"
       - name: Build the scoring kernel
         run: pip install ./kernel/py
       - run: pytest -v

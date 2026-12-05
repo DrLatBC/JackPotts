@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("balatro_bot")
 
-# MC samples per chase candidate. Matches discard_policy.N_SAMPLES.
+# MC samples per chase candidate.
 _N_SAMPLES = 30
 
 # If the draw-quality helper's analytical hit prob falls below this, skip

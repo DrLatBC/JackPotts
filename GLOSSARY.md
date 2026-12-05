@@ -135,7 +135,7 @@ One game of Balatro from the first ante until a win or a loss.
 _Avoid_: Episode
 
 **Job**:
-One long-running process the control panel starts, watches and stops: a batch, a learning run or the stream. It goes on whether or not the panel is open.
+One long-running process the control panel starts, watches and stops: a learning run or the stream. It goes on whether or not the panel is open.
 _Avoid_: Task, process (in conversation)
 
 **Launch**:

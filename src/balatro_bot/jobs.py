@@ -1,12 +1,11 @@
-"""Jobs: the batch, learning runs and the stream, as the folders they share with the
-control panel.
+"""Jobs: learning runs and the stream, as the folders they share with the control
+panel.
 
 A job is a separate process that outlives the panel, so everything between them goes
 through files. Each job has one folder under ``ROOT``:
 
     status.json   written by the job (``Job.report``), read by anyone (``Job.status``)
-    stop, pause   requests (``Job.ask``), seen by every process of the job (``Job.asked``)
-    commands/     a queue of JSON requests (``Job.send`` / ``Job.take``)
+    stop          a request (``Job.ask``), seen by every process of the job (``Job.asked``)
     console.log   the job's printed output when the panel launched it (``Job.spawn``)
 
 Beside them sit the job's own files (``Job.file``). The panel shows a job it started
@@ -31,9 +30,9 @@ from pathlib import Path
 from balatro_bot.config import LOG_DIR as ROOT
 from balatro_bot.config import REPO
 
-PHASES = ("starting", "running", "stopping", "pausing", "paused", "stopped", "finished", "failed")
-LIVE = ("starting", "running", "stopping", "pausing")
-REQUESTS = ("stop", "pause")
+PHASES = ("starting", "running", "stopping", "stopped", "finished", "failed")
+LIVE = ("starting", "running", "stopping")
+REQUESTS = ("stop",)
 DIED = "The process ended without saving its status."
 
 log = logging.getLogger("jobs")
@@ -131,7 +130,7 @@ def read_json(path: Path) -> dict | None:
 
 
 class Job:
-    """One job's folder. ``kind`` is "batch", "learning run" or "stream"."""
+    """One job's folder. ``kind`` is "learning run" or "stream"."""
 
     def __init__(self, folder: Path, kind: str) -> None:
         self.folder = Path(folder)
@@ -148,18 +147,16 @@ class Job:
 
     def status(self) -> dict | None:
         """The job's status as it stands: None with no status file; ``failed`` when it
-        says it is live but its process is gone; ``stopping`` / ``pausing`` while it
-        starts or runs with that request waiting."""
+        says it is live but its process is gone; ``stopping`` while it starts or runs with
+        a stop waiting."""
         status = read_json(self.file("status.json"))
         if status is None:
             return None
         phase = status.get("phase")
         if phase in LIVE and not pid_alive(int(status.get("pid") or 0)):
             return {**status, "phase": "failed", "error": status.get("error") or DIED}
-        if phase in ("starting", "running"):
-            for request, shown in (("stop", "stopping"), ("pause", "pausing")):
-                if self.asked(request):
-                    return {**status, "phase": shown}
+        if phase in ("starting", "running") and self.asked("stop"):
+            return {**status, "phase": "stopping"}
         return status
 
     def live(self) -> bool:
@@ -201,7 +198,7 @@ class Job:
     # -- requests -----------------------------------------------------------------
 
     def ask(self, request: str) -> None:
-        """Ask the job to stop or pause; it acts between steps."""
+        """Ask the job to stop; it acts between steps."""
         assert request in REQUESTS
         self.folder.mkdir(parents=True, exist_ok=True)
         self.file(request).touch()
@@ -213,22 +210,6 @@ class Job:
         """Drop waiting requests: the job calls this when it claims and as it exits."""
         for request in REQUESTS:
             self.file(request).unlink(missing_ok=True)
-
-    def send(self, command: dict) -> None:
-        """Queue a request for the running job's next tick."""
-        write_json(self.file("commands") / f"{time.time_ns()}.json", command, indent=None)
-
-    def take(self) -> list[dict]:
-        """Every queued request, oldest first, removed from the queue. An unreadable
-        one comes back empty."""
-        out = []
-        for path in sorted(self.file("commands").glob("*.json")):
-            try:
-                out.append(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError):
-                out.append({})
-            path.unlink(missing_ok=True)
-        return out
 
     # -- launching ----------------------------------------------------------------
 
@@ -341,7 +322,7 @@ def tie_children() -> bool:
     """Put this process in a Windows job that ends every process in it when this one exits.
 
     Children (game servers, Balatro, bots, players) join the job when they start, so a
-    batch or stream launcher that dies without its shutdown (killed, crashed, its
+    stream launcher that dies without its shutdown (killed, crashed, its
     console closed) takes them with it instead of leaving them running.
     """
     global _job_handle
@@ -368,10 +349,6 @@ def tie_children() -> bool:
         return False
     _job_handle = job
     return True
-
-
-def batch() -> Job:
-    return Job(ROOT / "batch", "batch")
 
 
 def learning_run(name: str) -> Job:

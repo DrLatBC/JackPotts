@@ -242,8 +242,7 @@ JOKER_RANK_AFFINITY: dict[str, tuple[list[str], int]] = {
     # Anti-affinity for face cards (negative weight)
     "j_ride_the_bus": (["J", "Q", "K"], -3),  # resets mult on face cards
 
-    # j_superposition intentionally omitted — hard-blacklisted in
-    # shop_valuation. Despite targeting Aces, its effect (spawn a tarot
+    # j_superposition intentionally omitted. Despite targeting Aces, its effect (spawn a tarot
     # when the hand is a Straight *and* contains an Ace) is too
     # conditional to justify roster influence.
 }

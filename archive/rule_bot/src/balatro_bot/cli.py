@@ -45,7 +45,7 @@ def main() -> None:
     parser.add_argument("--games-offset", type=int, default=0, help="Games already completed (numbers the game headers on restart)")
     parser.add_argument("--batch-number", type=int, default=None,
                         help="Batch number naming the log files (default: one past the highest local one)")
-    parser.add_argument("--log", default=None, help="Log file (default: growing_{port}.txt)")
+    parser.add_argument("--log", default=None, help="Log file (default: bot_log/<port>/game_NNN.log)")
     parser.add_argument("--stream-delay", type=float, default=0.0,
                         help="Seconds to pause after each bot action (used by supervisor --stream)")
     parser.add_argument("--stream-log", action="store_true",

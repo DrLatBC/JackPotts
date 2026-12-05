@@ -73,14 +73,12 @@ def test_answers_match_the_saved_ones():
 
 
 def test_joker_phases_match_the_saved_ones():
-    """Each joker's ordering phase and whether the shop's sim scores it, pinned so a
-    change to either is deliberate."""
-    from balatro_bot.domain.policy.shop_valuation import _has_scoring_effect
+    """Each joker's ordering phase, pinned so a change is deliberate."""
     from balatro_bot.joker_effects.scoring_phase import get_joker_phase
 
     saved = json.loads((HERE / "joker_phase_expected.json").read_text(encoding="utf-8"))
     assert set(joker_phases()) <= set(saved)
-    assert {key: [get_joker_phase(key), _has_scoring_effect(key)] for key in saved} == saved
+    assert {key: get_joker_phase(key) for key in saved} == saved
 
 
 def test_the_largest_hand_is_searched():

@@ -6,8 +6,6 @@ import ast
 from pathlib import Path
 
 from balatro_bot.context import RoundContext
-from balatro_bot.domain.policy.discard_policy import _expected_play_value
-from balatro_bot.domain.policy.hand_sequencing import _find_card_sharp_type
 from balatro_bot.domain.policy.round_search import RoundSearch
 from balatro_bot.strategy import compute_strategy
 from tests.conftest import card, joker
@@ -26,7 +24,7 @@ def _imports_search(path: Path) -> bool:
 
 
 def test_decisions_search_through_the_round_search():
-    decision_files = [*(SRC / "domain" / "policy").glob("*.py"), *(SRC / "rules").glob("*.py")]
+    decision_files = list((SRC / "domain" / "policy").glob("*.py"))
     offenders = sorted(
         str(p.relative_to(SRC)) for p in decision_files
         if p.name != "round_search.py" and _imports_search(p)
@@ -84,20 +82,6 @@ def test_stencil_counts_open_slots_in_every_search():
     # Three empty slots counting the Stencil itself: X3.
     assert ctx.best.total == 3 * alone.best.total
     assert ctx.search.enumerate()[0].total == ctx.best.total
-
-
-def test_card_sharp_never_targets_a_hand_the_eye_has_used():
-    ctx = _ctx(jokers=[joker("j_card_sharp")], blind_name="The Eye", eye_used_hands={"Pair"})
-    assert _find_card_sharp_type(ctx) != "Pair"
-
-
-def test_discard_ev_scores_nothing_the_mouth_forbids():
-    # Keeping two different suits can never make the locked Flush.
-    deck = [card(r, s) for s in ("C", "S") for r in ("3", "4", "5", "6", "8", "T", "J", "Q", "A")]
-    locked = _ctx(deck=deck, blind_name="The Mouth", mouth_locked_hand="Flush")
-    free = _ctx(deck=deck)
-    assert _expected_play_value([0, 1], locked) == 0
-    assert _expected_play_value([0, 1], free) > 0
 
 
 def test_forced_card_stays_in_the_fallback_searches():

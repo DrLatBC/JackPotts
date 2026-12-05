@@ -1,16 +1,10 @@
-"""Desktop control panel for batch runs: start, watch and stop the supervisor.
+"""Desktop control panel for learning runs and the stream.
 
-The supervisor runs as its own windowless process, so closing this window
-never stops a batch; reopening it picks the running batch back up from the
-status file the supervisor writes every tick. Stop asks for a clean
-shutdown through the supervisor's stop file. Exploration is switched per
-instance by rewriting the rate file its bot re-reads before each game.
+Each job runs as its own windowless process, so closing this window never stops one;
+reopening it picks the jobs back up from their status files.
 
 Launch with the repo's .venv pythonw (no console):
-    .venv\\Scripts\\pythonw.exe -m balatro_bot.gui [--start]
---start also starts a batch with the saved settings, as the Start button
-would. scripts\\start_batch.vbs runs that with no window at all, for
-launching from another program such as a Claude session.
+    .venv\\Scripts\\pythonw.exe -m balatro_bot.gui
 """
 
 from __future__ import annotations
@@ -19,9 +13,7 @@ import ctypes
 import json
 import os
 import subprocess
-import sys
 import threading
-import time
 import tkinter as tk
 import webbrowser
 from ctypes import wintypes
@@ -36,7 +28,6 @@ from balatro_bot import jobs, learning, train_options, train_view, twitch
 from balatro_bot.eval_compare import describe
 from balatro_bot.learning_sync import Uploader as LearningUploader
 from balatro_bot.config import LOG_DIR, venv_python
-from balatro_bot.supervisor import BASE_PORT, MAX_INSTANCES, PORT_SPAN
 from balatro_bot.train_options import BY_FIELD, BY_KEY, DECKS, OPTIONS, STAKES
 from balatro_bot.train_view import num, pct
 
@@ -47,9 +38,7 @@ SETTINGS_FILE = LOG_DIR / "gui_settings.json"
 DASHBOARD_URL = "https://jackpotts.drlat.dev/training"
 REFRESH_MS = 2000
 
-DEFAULTS = {"instances": 6, "games": 2000, "deck": "BLUE", "stake": "WHITE",
-            "explore_instances": 2, "explore_rate": 0.15, "sim": False,
-            **train_options.panel_defaults(),
+DEFAULTS = {**train_options.panel_defaults(),
             "stream_source": "", "stream_checkpoint": "latest", "stream_deck": "BLUE",
             "stream_stake": "WHITE", "stream_delay": 1.5}
 
@@ -70,14 +59,10 @@ PURPLE = "#9b59b6"
 PURPLE_FILL = "#33284d"
 YELLOW = "#f1c40f"
 
-STATE_COLOURS = {
-    "running": GREEN, "starting": BLUE, "restarting": YELLOW,
-    "cooldown": RED, "dead": RED, "done": MUTED, "stopped": DIM,
-}
 # A job's phase (``jobs.PHASES``), plus "idle" (no job) and "outside" (one this panel
 # didn't start).
-JOB_COLOURS = {"idle": DIM, "starting": BLUE, "running": GREEN, "stopping": YELLOW, "pausing": YELLOW,
-               "paused": GOLD, "stopped": MUTED, "finished": GOLD, "failed": RED, "outside": PURPLE}
+JOB_COLOURS = {"idle": DIM, "starting": BLUE, "running": GREEN, "stopping": YELLOW,
+               "stopped": MUTED, "finished": GOLD, "failed": RED, "outside": PURPLE}
 
 FONT = "Segoe UI"
 FULL_MIN = (1060, 660)  # the full view's smallest size, at 96 dpi
@@ -92,60 +77,6 @@ def px(n: float) -> int:
     return int(round(n * _scale))
 
 
-def read_status_file() -> dict | None:
-    """The batch's last status, live or not (a dead supervisor's reads as failed)."""
-    return jobs.batch().status()
-
-
-def read_status() -> dict | None:
-    """The batch's status while its supervisor is live, else None."""
-    status = read_status_file()
-    return status if status is not None and status.get("phase") in jobs.LIVE else None
-
-
-def listening_ports(netstat_output: str) -> set[int]:
-    """Local ports in LISTENING state from `netstat -ano -p TCP` output."""
-    ports = set()
-    for line in netstat_output.splitlines():
-        parts = line.split()
-        if len(parts) >= 4 and parts[0] == "TCP" and parts[3] == "LISTENING":
-            port = parts[1].rsplit(":", 1)[-1]
-            if port.isdigit():
-                ports.add(int(port))
-    return ports
-
-
-def ports_in_use(count: int = PORT_SPAN) -> bool:
-    """True when any instance port is taken, e.g. by a batch started from a terminal.
-
-    Starting a batch kills whatever holds those ports, so Start stays off.
-    Reads the listening table rather than connecting: the mod serves one
-    client per port and drops the bot's connection for any newcomer.
-    """
-    out = subprocess.run(
-        ["netstat", "-ano", "-p", "TCP"],
-        capture_output=True, text=True, creationflags=subprocess.CREATE_NO_WINDOW,
-    ).stdout
-    return bool(listening_ports(out) & set(range(BASE_PORT, BASE_PORT + count)))
-
-
-def set_explore_rate(port: int, rate: float) -> None:
-    """Set an instance's explore rate; its bot switches at the start of its next game."""
-    jobs.write_text(LOG_DIR / str(port) / "explore_rate.txt", f"{round(rate, 2)}")
-
-
-def send_command(command: dict) -> None:
-    """Queue an add/remove request; the running supervisor carries it out on its next tick."""
-    jobs.batch().send(command)
-
-
-def paused_status(status_file: dict | None) -> dict | None:
-    """The status file when it holds a paused batch waiting to resume."""
-    if status_file and status_file.get("phase") == "paused" and "resume" in status_file:
-        return status_file
-    return None
-
-
 def load_settings() -> dict:
     try:
         saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
@@ -157,77 +88,6 @@ def load_settings() -> dict:
 def save_settings(changes: dict) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     SETTINGS_FILE.write_text(json.dumps({**load_settings(), **changes}), encoding="utf-8")
-
-
-def launch_batch(settings: dict) -> subprocess.Popen:
-    """Start the supervisor windowless with these settings and remember them for the panel."""
-    save_settings(settings)
-    return jobs.batch().spawn(supervisor_command(settings))
-
-
-def resume_paused_batch(finish: bool = False) -> subprocess.Popen:
-    """Carry on the paused batch, or with finish, end it (post its finish and run stats)."""
-    return jobs.batch().spawn([venv_python("bot"), "-m", "balatro_bot.supervisor", "--finish-paused" if finish else "--resume"])
-
-
-def start_saved_batch() -> bool:
-    """Start a batch with the saved settings unless one is running or paused; True if started."""
-    if read_status() is not None or paused_status(read_status_file()) or ports_in_use():
-        return False
-    launch_batch(load_settings())
-    return True
-
-
-def supervisor_command(settings: dict) -> list[str]:
-    cmd = [
-        venv_python("bot"), "-m", "balatro_bot.supervisor",
-        "-n", str(settings["instances"]),
-        "--games", str(settings["games"]),
-        "--deck", settings["deck"],
-        "--stake", settings["stake"],
-    ]
-    if settings["explore_instances"] > 0:
-        cmd += ["--explore-instances", str(settings["explore_instances"]),
-                "--explore-rate", str(settings["explore_rate"])]
-    if settings.get("sim"):
-        cmd.append("--sim")
-    return cmd
-
-
-def batch_active() -> bool:
-    """True while a batch is playing, from this panel or a terminal."""
-    return read_status() is not None or ports_in_use()
-
-
-def batch_summary(status: dict) -> str:
-    completed, wins = status.get("completed", 0), status.get("wins", 0)
-    pct = f"  {_win_pct(wins, completed)}" if completed else ""
-    return f"{completed:,} / {status.get('total_expected', 0):,} games  ·  {wins:,} wins{pct}"
-
-
-def _fmt_eta(secs: int | None) -> str:
-    if secs is None:
-        return "—"
-    h, m = divmod(secs // 60, 60)
-    return f"~{h}h{m:02d}m"
-
-
-def _fmt_secs(secs: float) -> str:
-    secs = int(secs)
-    if secs < 60:
-        return f"{secs}s"
-    if secs < 3600:
-        return f"{secs // 60}m"
-    return f"{secs // 3600}h"
-
-
-def _fmt_rate(per_minute: float) -> str:
-    """Games per minute: whole numbers from ten up, one decimal below."""
-    return f"{per_minute:.0f}" if per_minute >= 10 else f"{per_minute:.1f}"
-
-
-def _win_pct(wins: int, games: int) -> str:
-    return f"{100 * wins / games:.1f}%" if games else ""
 
 
 # ── Tray icon ──
@@ -288,7 +148,7 @@ def show_running_panel() -> bool:
 
 
 class TrayIcon:
-    """The panel's tray icon: click to open, right-click for Open and Quit, and batch notifications.
+    """The panel's tray icon: click to open, right-click for Open and Quit, and job notifications.
 
     Its hidden window lives on Tk's thread, so Tk's event loop delivers the
     clicks and the callbacks can touch Tk directly.
@@ -382,347 +242,6 @@ class Tooltip:
     def hide(self) -> None:
         self.text = ""
         self.win.withdraw()
-
-
-class InstanceTable(tk.Canvas):
-    """One row per instance, drawn so each cell can carry its own colour and bar."""
-
-    # key, heading, width at 96 dpi (the 0-width column takes what's left)
-    COLUMNS = [
-        ("dot", "", 24), ("name", "NAME", 86), ("deck", "DECK", 112), ("explore", "EXPLORE", 80),
-        ("progress", "PROGRESS", 146), ("wins", "WINS", 80), ("speed", "GAMES/MIN", 92),
-        ("idle", "IDLE", 46), ("issue", "LAST ISSUE", 0), ("remove", "", 28),
-    ]
-
-    def __init__(self, master: tk.Misc, tooltip: Tooltip, on_explore, on_remove, **kw) -> None:
-        super().__init__(master, bg=CARD, highlightthickness=0, bd=0, **kw)
-        self.head_h, self.row_h = px(26), px(32)
-        self.tooltip = tooltip
-        self.on_explore = on_explore
-        self.on_remove = on_remove
-        self.status: dict | None = None
-        self.empty_text = "No batch running"
-        self.hover_row: int | None = None
-        self.first = 0  # index of the top visible row; the mouse wheel scrolls past one screen of rows
-        self.bold = tkfont.Font(family=FONT, size=10, weight="bold")
-        self.head_font = tkfont.Font(family=FONT, size=8, weight="bold")
-        self.small = tkfont.Font(family=FONT, size=9)
-        self.bind("<Configure>", lambda e: self.redraw())
-        self.bind("<Motion>", self._motion)
-        self.bind("<Leave>", self._leave)
-        self.bind("<Button-1>", self._click)
-        self.bind("<Double-Button-1>", self._double)
-        self.bind("<MouseWheel>", self._wheel)
-
-    def update_status(self, status: dict | None) -> None:
-        self.status = status
-        self.redraw()
-
-    @property
-    def slots(self) -> list[dict]:
-        """Rows to show: removed instances drop out, their games stay in the batch totals."""
-        return [s for s in self.status["slots"] if s["state"] != "removed"] if self.status else []
-
-    def _spans(self) -> dict[str, tuple[int, int]]:
-        x, spans = px(8), {}
-        fixed = sum(px(w) for _, _, w in self.COLUMNS)
-        for key, _, w in self.COLUMNS:
-            w = px(w) or max(px(60), self.winfo_width() - fixed - px(16))
-            spans[key] = (x, x + w)
-            x += w
-        return spans
-
-    def _hit(self, x: int, y: int) -> tuple[int | None, str | None]:
-        if y < self.head_h:
-            return None, None
-        row = (y - self.head_h) // self.row_h + self.first
-        if row >= len(self.slots):
-            return None, None
-        for key, (x0, x1) in self._spans().items():
-            if x0 <= x < x1:
-                return row, key
-        return row, None
-
-    def _visible(self) -> int:
-        return max(1, (self.winfo_height() - self.head_h) // self.row_h)
-
-    def _wheel(self, e: tk.Event) -> None:
-        self.first -= 3 * (1 if e.delta > 0 else -1)
-        self.hover_row = None
-        self.tooltip.hide()
-        self.redraw()
-
-    def explore_toggleable(self) -> bool:
-        """Only a supervisor that hands its bots a rate file can switch them mid-batch."""
-        return bool(self.status and self.status.get("phase") == "running"
-                    and self.slots and "explore_active" in self.slots[0])
-
-    def removable(self, slot: dict) -> bool:
-        """Any instance still playing can go, except the last one: that is what Stop is for."""
-        live = [s for s in self.slots if s["state"] != "done"]
-        return bool(self.status and self.status.get("phase") == "running"
-                    and slot["state"] != "done" and len(live) > 1)
-
-    # ── Events ──
-
-    def _tip_for(self, slot: dict, key: str | None) -> str:
-        if key == "dot":
-            return slot["state"]
-        if key == "explore":
-            if not self.explore_toggleable():
-                return ""
-            pending = slot["explore_rate"] != slot["explore_active"]
-            return "Switches at the next game" if pending else "Click to switch at the next game"
-        if key == "issue" and slot["last_reason"]:
-            return f"{slot['restarts']} restarts · last: {slot['last_reason']}"
-        if key == "name" and slot.get("log"):
-            return "Double-click to open the game log"
-        if key == "remove" and self.removable(slot):
-            return "Remove this instance"
-        return ""
-
-    def _motion(self, e: tk.Event) -> None:
-        row, key = self._hit(e.x, e.y)
-        if row != self.hover_row:
-            self.hover_row = row
-            self.redraw()
-        clickable = row is not None and (key == "explore" and self.explore_toggleable()
-                                         or key == "remove" and self.removable(self.slots[row]))
-        self.configure(cursor="hand2" if clickable else "")
-        tip = self._tip_for(self.slots[row], key) if row is not None else ""
-        self.tooltip.show(tip, e.x_root, e.y_root)
-
-    def _leave(self, _e: tk.Event) -> None:
-        self.hover_row = None
-        self.tooltip.hide()
-        self.redraw()
-
-    def _click(self, e: tk.Event) -> None:
-        row, key = self._hit(e.x, e.y)
-        if row is not None and key == "explore" and self.explore_toggleable():
-            self.on_explore(self.slots[row])
-        elif row is not None and key == "remove" and self.removable(self.slots[row]):
-            self.on_remove(self.slots[row])
-
-    def _double(self, e: tk.Event) -> None:
-        row, key = self._hit(e.x, e.y)
-        if row is None or key in ("explore", "remove"):
-            return
-        log_path = self.slots[row].get("log")
-        if log_path and Path(log_path).exists():
-            os.startfile(log_path)
-
-    # ── Drawing ──
-
-    @staticmethod
-    def _fit(text: str, width: int, f: tkfont.Font) -> str:
-        if f.measure(text) <= width:
-            return text
-        while text and f.measure(text + "…") > width:
-            text = text[:-1]
-        return text + "…"
-
-    def redraw(self) -> None:
-        self.delete("all")
-        spans = self._spans()
-        width = self.winfo_width()
-        for key, title, _ in self.COLUMNS:
-            self.create_text(spans[key][0], self.head_h // 2 + px(2), text=title, anchor="w",
-                             fill=MUTED, font=self.head_font)
-        self.create_line(px(8), self.head_h, width - px(8), self.head_h, fill=BORDER)
-        if not self.slots:
-            self.create_text(width // 2, self.head_h + px(60), text=self.empty_text, fill=DIM,
-                             font=(FONT, 11))
-            return
-        slots, visible = self.slots, self._visible()
-        self.first = max(0, min(self.first, len(slots) - visible))
-        last = min(len(slots), self.first + visible)
-        if len(slots) > visible:
-            self.create_text(width - px(12), self.head_h // 2 + px(2), anchor="e", fill=MUTED,
-                             font=self.small, text=f"{self.first + 1}–{last} of {len(slots)}")
-        stall = (self.status or {}).get("stall_secs", 600)
-        for i in range(self.first, last):
-            self._draw_row(i, slots[i], spans, stall)
-
-    def _draw_row(self, i: int, s: dict, spans: dict, stall: int) -> None:
-        top = self.head_h + (i - self.first) * self.row_h
-        mid = top + self.row_h // 2
-        width = self.winfo_width()
-        if i == self.hover_row:
-            self.create_rectangle(px(4), top + 1, width - px(4), top + self.row_h - 1,
-                                  fill=CARD_HOVER, width=0)
-        self.create_line(px(8), top + self.row_h, width - px(8), top + self.row_h, fill=BORDER)
-        x = {k: v[0] for k, v in spans.items()}
-        w = {k: v[1] - v[0] - px(10) for k, v in spans.items()}
-
-        r = px(5)
-        self.create_oval(x["dot"] + px(4), mid - r, x["dot"] + px(4) + 2 * r, mid + r,
-                         fill=STATE_COLOURS.get(s["state"], MUTED), outline="")
-
-        active = s.get("explore_active", s["explore_rate"])
-        self.create_text(x["name"], mid, text=self._fit(s["name"], w["name"], self.bold), anchor="w",
-                         fill=PURPLE if active else TEXT, font=self.bold)
-        self.create_text(x["deck"], mid, text=s["deck"], anchor="w", fill=MUTED, font=self.small)
-        if s.get("stake"):
-            self.create_text(x["deck"] + self.small.measure(s["deck"]) + px(6), mid, text=s["stake"],
-                             anchor="w", fill=DIM, font=self.small)
-
-        self._draw_explore(x["explore"], mid, s["explore_rate"], active)
-
-        done = s.get("games_completed", 0)
-        total = (self.status or {}).get("games_per_instance") or 0
-        bar_w, bar_h = px(64), px(3)
-        self.create_rectangle(x["progress"], mid - bar_h, x["progress"] + bar_w, mid + bar_h,
-                              fill=BORDER, width=0)
-        if total and done:
-            fill_w = max(px(2), int(bar_w * min(done / total, 1)))
-            self.create_rectangle(x["progress"], mid - bar_h, x["progress"] + fill_w, mid + bar_h,
-                                  fill=GOLD, width=0)
-        self.create_text(x["progress"] + bar_w + px(8), mid, text=s["progress"] or "…", anchor="w",
-                         fill=MUTED, font=self.small)
-
-        wins = s["wins"]
-        self.create_text(x["wins"], mid, text=str(wins), anchor="w", fill=GOLD if wins else DIM,
-                         font=self.bold)
-        if wins:
-            self.create_text(x["wins"] + self.bold.measure(str(wins)) + px(6), mid,
-                             text=_win_pct(wins, done), anchor="w", fill=MUTED, font=self.small)
-
-        speed = s.get("games_per_min")
-        if speed is None:
-            self.create_text(x["speed"], mid, text="—", anchor="w", fill=DIM, font=self.small)
-        else:
-            self.create_text(x["speed"], mid, text=_fmt_rate(speed), anchor="w", fill=TEXT, font=self.bold)
-
-        idle = s.get("idle_secs")
-        if idle is not None:
-            idle_colour = RED if idle >= stall * 0.8 else YELLOW if idle >= stall * 0.4 else MUTED
-            self.create_text(x["idle"], mid, text=_fmt_secs(idle), anchor="w", fill=idle_colour,
-                             font=self.small)
-
-        ix = x["issue"]
-        if s["restarts"]:
-            label = f"↻{s['restarts']}"
-            self.create_text(ix, mid, text=label, anchor="w", fill=YELLOW, font=self.small)
-            ix += self.small.measure(label) + px(8)
-        if s["last_reason"]:
-            room = spans["issue"][1] - ix - px(4)
-            self.create_text(ix, mid, text=self._fit(s["last_reason"], room, self.small), anchor="w",
-                             fill=MUTED, font=self.small)
-
-        if self.removable(s):
-            self.create_text(x["remove"] + px(8), mid, text="✕", anchor="w",
-                             fill=RED if i == self.hover_row else DIM, font=self.small)
-
-    def _draw_explore(self, x: int, mid: int, rate: float, active: float) -> None:
-        """Filled pill: exploring now. Dashed: switching at the next game. Plain: greedy."""
-        on, pending = rate > 0, rate != active
-        x1, h = x + px(62), px(10)
-        if pending:
-            self.create_rectangle(x, mid - h, x1, mid + h, outline=PURPLE if on else MUTED, dash=(2, 2))
-            fg = PURPLE if on else MUTED
-        elif on:
-            self.create_rectangle(x, mid - h, x1, mid + h, fill=PURPLE_FILL, outline=PURPLE)
-            fg = PURPLE
-        else:
-            self.create_rectangle(x, mid - h, x1, mid + h, outline=BORDER)
-            fg = DIM
-        self.create_text((x + x1) // 2, mid, text=f"◈ {rate * 100:.0f}%" if on else "off", fill=fg,
-                         font=self.small)
-
-
-class RecentGames(tk.Canvas):
-    """The last few hundred finished games in one picture: how many won, the ante
-    the rest ended at, and the latest wins by name and seed."""
-
-    LOWEST_TOP_ANTE = 8
-
-    def __init__(self, master: tk.Misc, tooltip: Tooltip, **kw) -> None:
-        super().__init__(master, bg=CARD, highlightthickness=0, bd=0, **kw)
-        self.head_h, self.row_h, self.bar_h = px(26), px(26), px(19)
-        self.tooltip = tooltip
-        self.recent: dict = {}
-        self.wins: list[dict] = []
-        # (top, bottom, tooltip text) per hoverable row, set by redraw.
-        self.hover: list[tuple[int, int, str]] = []
-        self.font = tkfont.Font(family=FONT, size=10)
-        self.bold = tkfont.Font(family=FONT, size=10, weight="bold")
-        self.small = tkfont.Font(family=FONT, size=9)
-        self.bind("<Configure>", lambda e: self.redraw())
-        self.bind("<Motion>", self._motion)
-        self.bind("<Leave>", lambda e: self.tooltip.hide())
-
-    def update_summary(self, recent: dict | None, wins: list[dict] | None) -> None:
-        self.recent, self.wins = recent or {}, wins or []
-        self.redraw()
-
-    def _motion(self, e: tk.Event) -> None:
-        for top, bottom, text in self.hover:
-            if top <= e.y < bottom:
-                self.tooltip.show(text, e.x_root, e.y_root)
-                return
-        self.tooltip.hide()
-
-    def _heading(self, top: int, text: str) -> int:
-        """A section heading with its rule; returns the y below it."""
-        width = self.winfo_width()
-        self.create_text(px(12), top + self.head_h // 2 + px(2), text=text, anchor="w", fill=MUTED,
-                         font=(FONT, 8, "bold"))
-        self.create_line(px(8), top + self.head_h, width - px(8), top + self.head_h, fill=BORDER)
-        return top + self.head_h
-
-    def redraw(self) -> None:
-        self.delete("all")
-        self.hover = []
-        width, height = self.winfo_width(), self.winfo_height()
-        games = self.recent.get("games", 0)
-        y = self._heading(0, f"LAST {games:,} GAMES" if games else "RECENT GAMES")
-        if not games:
-            self.create_text(width // 2, y + px(34), text="None yet", fill=DIM, font=(FONT, 10))
-            return
-
-        wins = self.recent.get("wins", 0)
-        mid = y + self.row_h // 2
-        r = px(4)
-        self.create_oval(px(14), mid - r, px(14) + 2 * r, mid + r, fill=GOLD if wins else DIM, outline="")
-        self.create_text(px(32), mid, text=f"{wins:,} won", anchor="w", fill=GOLD if wins else MUTED,
-                         font=self.bold if wins else self.font)
-        self.create_text(width - px(12), mid, text=_win_pct(wins, games), anchor="e", fill=MUTED,
-                         font=self.small)
-        y += self.row_h
-
-        # One bar per ante a game ended at, deepest first; the longest bar fills the row.
-        lost_at = {int(ante): count for ante, count in self.recent.get("lost_at", {}).items()}
-        most = max(lost_at.values(), default=0)
-        left, right = px(40), width - px(46)
-        for ante in range(max(self.LOWEST_TOP_ANTE, *lost_at, 0), 0, -1):
-            count = lost_at.get(ante, 0)
-            mid = y + self.bar_h // 2
-            self.create_text(px(14), mid, text=f"A{ante}", anchor="w", fill=MUTED if count else DIM,
-                             font=self.small)
-            if count:
-                length = max(px(2), round((right - left) * count / most))
-                self.create_rectangle(left, mid - px(4), left + length, mid + px(4), fill=MUTED, width=0)
-            self.create_text(width - px(12), mid, text=f"{count:,}" if count else "", anchor="e",
-                             fill=TEXT, font=self.small)
-            self.hover.append((y, y + self.bar_h, f"{count:,} of {games:,} ended at ante {ante}"))
-            y += self.bar_h
-
-        y = self._heading(y + px(4), "LATEST WINS")
-        if not self.wins:
-            self.create_text(width // 2, y + px(24), text="None yet", fill=DIM, font=(FONT, 10))
-            return
-        now = time.time()
-        for g in self.wins:
-            if y + self.row_h > height:
-                break
-            mid = y + self.row_h // 2
-            self.create_text(px(14), mid, text=g["name"], anchor="w", fill=GOLD, font=self.bold)
-            self.create_text(width - px(44), mid, text=g["seed"], anchor="e", fill=MUTED, font=self.small)
-            self.create_text(width - px(12), mid, text=_fmt_secs(now - g["time"]), anchor="e",
-                             fill=DIM, font=self.small)
-            self.hover.append((y, y + self.row_h, f"{g['name']} won · seed {g['seed']}"))
-            y += self.row_h
 
 
 # ── Learning runs and the stream ──
@@ -1677,13 +1196,8 @@ class ControlPanel:
         global _scale
         _scale = root.winfo_fpixels("1i") / 96
         self.root = root
-        self.launch: jobs.Launch | None = None
-        self.running = False
-        self.paused: dict | None = None
-        self.failed: dict | None = None
         self.compact = False
         self.full_geometry = f"{px(1180)}x{px(740)}"
-        self.watched_session: int | None = None
         self.tab = "train"
         root.title("JackPotts")
         root.configure(bg=BG)
@@ -1767,19 +1281,16 @@ class ControlPanel:
         tk.Frame(self.full, bg=BORDER, height=1).pack(fill="x", padx=px(12))
         pages = tk.Frame(self.full, bg=BG)
         pages.pack(fill="both", expand=True)
-        self.pages = {"batches": ttk.Frame(pages)}
-        self._build_full(self.pages["batches"])
         self.train = TrainTab(pages, self)
         self.stream = StreamTab(pages, self)
-        self.pages["train"], self.pages["stream"] = self.train, self.stream
+        self.pages = {"train": self.train, "stream": self.stream}
         self.show_tab("train")
         self.mini = ttk.Frame(self.root)
         self._build_mini(self.mini)
 
     def _build_tabs(self, header: tk.Frame) -> None:
-        """Train and Stream up front; Batches small at the end, there when it's wanted."""
         self.tab_widgets = {}
-        for key, text, size in (("train", "Train", 12), ("stream", "Stream", 12), ("batches", "Batches", 9)):
+        for key, text, size in (("train", "Train", 12), ("stream", "Stream", 12)):
             tab = tk.Frame(header, bg=BG, cursor="hand2")
             tab.pack(side="left", padx=(0, px(22)))
             row = tk.Frame(tab, bg=BG)
@@ -1808,108 +1319,6 @@ class ControlPanel:
         if hasattr(self, "tray"):
             self.refresh(reschedule=False)
 
-    def _build_full(self, parent: ttk.Frame) -> None:
-        s = load_settings()
-        top = ttk.Frame(parent)
-        top.pack(fill="x", padx=px(12), pady=(px(10), 0))
-
-        controls = ttk.Frame(top, style="Card.TFrame", padding=(px(12), px(8)))
-        controls.pack(side="left", fill="y")
-        self.vars = {
-            "instances": tk.IntVar(value=s["instances"]),
-            "games": tk.IntVar(value=s["games"]),
-            "deck": tk.StringVar(value=s["deck"]),
-            "stake": tk.StringVar(value=s["stake"]),
-            "explore_instances": tk.IntVar(value=s["explore_instances"]),
-            "explore_rate": tk.DoubleVar(value=s["explore_rate"]),
-            "sim": tk.BooleanVar(value=bool(s["sim"])),
-        }
-        self.explore_rate_input = ttk.Spinbox(controls, from_=0.05, to=1.0, increment=0.05, width=5,
-                                              format="%.2f", textvariable=self.vars["explore_rate"])
-        fields = [
-            ("INSTANCES", ttk.Spinbox(controls, from_=1, to=MAX_INSTANCES, width=4,
-                                      textvariable=self.vars["instances"])),
-            ("GAMES EACH", ttk.Spinbox(controls, from_=1, to=100000, increment=100, width=7,
-                                       textvariable=self.vars["games"])),
-            ("DECK", ttk.Combobox(controls, values=DECKS, state="readonly", width=11,
-                                  textvariable=self.vars["deck"])),
-            ("STAKE", ttk.Combobox(controls, values=STAKES, state="readonly", width=8,
-                                   textvariable=self.vars["stake"])),
-            ("EXPLORING", ttk.Spinbox(controls, from_=0, to=MAX_INSTANCES, width=4,
-                                      textvariable=self.vars["explore_instances"])),
-            ("RATE", self.explore_rate_input),
-            ("SIMULATOR", ttk.Checkbutton(controls, style="Card.TCheckbutton",
-                                          variable=self.vars["sim"])),
-        ]
-        self.inputs = []
-        for col, (label, widget) in enumerate(fields):
-            ttk.Label(controls, text=label, style="Field.TLabel").grid(
-                row=0, column=col, sticky="w", padx=(0, px(12)), pady=(0, px(3)))
-            widget.grid(row=1, column=col, sticky="w", padx=(0, px(12)))
-            self.inputs.append(widget)
-        self.vars["explore_instances"].trace_add("write", lambda *_: self._sync_inputs())
-
-        buttons = ttk.Frame(top)
-        buttons.pack(side="left", fill="y", padx=(px(12), 0))
-        self.start_btn = ttk.Button(buttons, text="▶  Start", style="Start.TButton", width=9, command=self.start)
-        self.start_btn.pack(side="left", fill="y")
-        self.pause_btn = ttk.Button(buttons, text="❚❚  Pause", command=self.pause)
-        self.pause_btn.pack(side="left", fill="y", padx=(px(8), 0))
-        self._tip(self.pause_btn, "Close the games and keep the counts; Resume carries on")
-        self.stop_btn = ttk.Button(buttons, text="■  Stop", style="Stop.TButton", command=self.stop)
-        self.stop_btn.pack(side="left", fill="y", padx=(px(8), 0))
-
-        stats = ttk.Frame(parent)
-        stats.pack(fill="x", padx=px(12), pady=(px(10), 0))
-        self.stat_vals: dict[str, tk.StringVar] = {}
-        self.stat_labels: dict[str, tk.Label] = {}
-        for col, (key, name) in enumerate((("batch", "BATCH"), ("games", "GAMES"), ("wins", "WINS"),
-                                           ("rate", "GAMES / HOUR"), ("eta", "ETA"))):
-            stats.columnconfigure(col, weight=2 if key == "games" else 1, uniform="stat")
-            card = tk.Frame(stats, bg=CARD, padx=px(14), pady=px(8))
-            card.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else px(8), 0))
-            row = tk.Frame(card, bg=CARD)
-            row.pack(anchor="w", fill="x")
-            var = tk.StringVar(value="—")
-            self.stat_vals[key] = var
-            lbl = tk.Label(row, textvariable=var, bg=CARD, fg=GOLD, font=(FONT, 15, "bold"))
-            lbl.pack(side="left")
-            self.stat_labels[key] = lbl
-            if key == "wins":
-                self.win_pct = tk.StringVar()
-                tk.Label(row, textvariable=self.win_pct, bg=CARD, fg=GREEN,
-                         font=(FONT, 11, "bold")).pack(side="left", padx=(px(8), 0), pady=(px(4), 0))
-            if key == "games":
-                self.games_bar = tk.Canvas(card, bg=CARD, height=px(4), highlightthickness=0, bd=0)
-                self.games_bar.pack(fill="x", pady=(px(4), px(2)))
-            tk.Label(card, text=name, bg=CARD, fg=MUTED, font=(FONT, 8, "bold")).pack(anchor="w")
-
-        tools = ttk.Frame(parent)
-        tools.pack(fill="x", padx=px(12), pady=(px(10), 0))
-        self.add_btn = ttk.Button(tools, text="+", style="Icon.TButton", width=2, command=self.add_instance)
-        self.add_btn.pack(side="right")
-        self._tip(self.add_btn, "Add an instance")
-        self.add_vars = {"deck": tk.StringVar(value=s["deck"]), "stake": tk.StringVar(value=s["stake"])}
-        self.add_inputs = [
-            ttk.Combobox(tools, values=STAKES, state="readonly", width=8, textvariable=self.add_vars["stake"]),
-            ttk.Combobox(tools, values=DECKS, state="readonly", width=11, textvariable=self.add_vars["deck"]),
-        ]
-        for w in self.add_inputs:
-            w.pack(side="right", padx=(0, px(6)))
-        ttk.Label(tools, text="INSTANCES", style="Hint.TLabel").pack(side="left")
-
-        self.footer = tk.StringVar()
-        ttk.Label(parent, textvariable=self.footer, style="Hint.TLabel").pack(
-            side="bottom", fill="x", padx=px(12), pady=(0, px(8)))
-
-        body = ttk.Frame(parent)
-        body.pack(fill="both", expand=True, padx=px(12), pady=(px(6), px(10)))
-        self.feed = RecentGames(body, self.tooltip, width=px(210))
-        self.feed.pack(side="right", fill="y", padx=(px(8), 0))
-        self.table = InstanceTable(body, self.tooltip, self.toggle_explore, self.remove_instance)
-        self.table.pack(side="left", fill="both", expand=True)
-        self._sync_inputs()
-
     def _build_mini(self, parent: ttk.Frame) -> None:
         head = tk.Frame(parent, bg=BG)
         head.pack(fill="x", padx=px(10), pady=(px(8), px(2)))
@@ -1918,7 +1327,7 @@ class ControlPanel:
         expand.pack(side="right")
         self._tip(expand, "Full view")
         self.mini_lines = []
-        for _ in range(3):
+        for _ in range(2):
             row = tk.Frame(parent, bg=BG)
             row.pack(fill="x", padx=px(10))
             dot = tk.Label(row, text="●", bg=BG, fg=DIM, font=(FONT, 9))
@@ -1933,16 +1342,6 @@ class ControlPanel:
         widget.bind("<Enter>", lambda e: self.tooltip.show(text() if callable(text) else text,
                                                            e.x_root, e.y_root))
         widget.bind("<Leave>", lambda e: self.tooltip.hide())
-
-    def _sync_inputs(self) -> None:
-        """Inputs lock while a batch runs; the rate only matters when something explores."""
-        try:
-            exploring = int(self.vars["explore_instances"].get()) > 0
-        except (tk.TclError, ValueError):
-            exploring = True
-        for w in self.inputs:
-            off = self.running or (w is self.explore_rate_input and not exploring)
-            w.state(["disabled"] if off else ["!disabled"])
 
     def toggle_compact(self) -> None:
         self.compact = not self.compact
@@ -1964,100 +1363,10 @@ class ControlPanel:
 
     # ── Actions ──
 
-    def _settings(self) -> dict:
-        try:
-            settings = {
-                "instances": int(self.vars["instances"].get()),
-                "games": int(self.vars["games"].get()),
-                "deck": self.vars["deck"].get(),
-                "stake": self.vars["stake"].get(),
-                "explore_instances": int(self.vars["explore_instances"].get()),
-                "explore_rate": round(float(self.vars["explore_rate"].get()), 2),
-                "sim": bool(self.vars["sim"].get()),
-            }
-        except (tk.TclError, ValueError):
-            raise ValueError("Instances, games and exploring must be whole numbers.")
-        if not 1 <= settings["instances"] <= MAX_INSTANCES:
-            raise ValueError(f"Instances must be 1 to {MAX_INSTANCES}.")
-        if settings["games"] < 1:
-            raise ValueError("Games each must be at least 1.")
-        if not 0 <= settings["explore_instances"] <= settings["instances"]:
-            raise ValueError("Exploring can't be more than the number of instances.")
-        if not 0 < settings["explore_rate"] <= 1:
-            raise ValueError("Explore rate must be above 0 and at most 1.")
-        return settings
-
-    def _launched(self, proc: subprocess.Popen, pending: str) -> None:
-        self.launch = jobs.Launch(jobs.batch(), proc, pending)
-        self.refresh(reschedule=False)
-
-    def start(self) -> None:
-        """Start a batch, or resume the paused one."""
-        if read_status() is not None or ports_in_use():
-            return
-        if not self._others_ok("batch"):
-            return
-        if paused_status(read_status_file()):
-            self._launched(resume_paused_batch(), "starting")
-            return
-        try:
-            settings = self._settings()
-        except ValueError as e:
-            messagebox.showerror("JackPotts", str(e), parent=self.root)
-            return
-        self._launched(launch_batch(settings), "starting")
-
-    def stop(self) -> None:
-        """Stop the running batch, or end the paused one."""
-        if read_status() is None:
-            if paused_status(read_status_file()) and messagebox.askyesno(
-                    "JackPotts", "End the paused batch? It is marked finished and stats run.",
-                    parent=self.root):
-                self._launched(resume_paused_batch(finish=True), "stopping")
-            return
-        if not messagebox.askyesno("JackPotts", "Stop the batch? Games in progress are dropped.",
-                                   parent=self.root):
-            return
-        jobs.batch().ask("stop")
-        self.refresh(reschedule=False)
-
-    def pause(self) -> None:
-        """Close every game but keep the batch open, so Resume picks up the same counts."""
-        if read_status() is None:
-            return
-        jobs.batch().ask("pause")
-        self.refresh(reschedule=False)
-
-    def add_instance(self) -> None:
-        send_command({"op": "add", "deck": self.add_vars["deck"].get(), "stake": self.add_vars["stake"].get()})
-        self.add_btn.state(["disabled"])
-
-    def remove_instance(self, slot: dict) -> None:
-        if not messagebox.askyesno("JackPotts", f"Remove {slot['name']}? Its game in progress is dropped.",
-                                   parent=self.root):
-            return
-        send_command({"op": "remove", "port": slot["port"]})
-
-    def toggle_explore(self, slot: dict) -> None:
-        """Flip an instance between greedy and exploring, from its next game on."""
-        if slot["explore_rate"] > 0:
-            rate = 0.0
-        else:
-            rate = (self.table.status or {}).get("explore_rate") or load_settings()["explore_rate"]
-        try:
-            set_explore_rate(slot["port"], rate)
-        except OSError as e:
-            messagebox.showerror("JackPotts", f"Could not set the explore rate: {e}", parent=self.root)
-            return
-        slot["explore_rate"] = rate
-        self.table.redraw()
-
     def _others_ok(self, starting: str) -> bool:
-        """Ask before starting a job ("batch", "learning run" or "stream") beside each other
-        one already playing: they share the CPU, so each is slower. False on a no."""
+        """Ask before starting a job ("learning run" or "stream") beside each other one
+        already playing: they share the CPU, so each is slower. False on a no."""
         others = []
-        if starting != "batch" and batch_active():
-            others.append("A bot batch")
         if self.train.playing:
             others.append(f"Learning run {sorted(self.train.playing)[0]}")
         if starting != "stream" and self.stream.phase in jobs.LIVE:
@@ -2070,99 +1379,13 @@ class ControlPanel:
 
     # ── Refresh ──
 
-    def _watch_for_finish(self, status: dict | None, final: dict | None) -> None:
-        """Notify once when the batch this window was watching ends or pauses."""
-        if status is not None:
-            self.watched_session = status.get("session")
-            return
-        if self.watched_session is None:
-            return
-        if final and final.get("session") == self.watched_session:
-            verb = "paused" if paused_status(final) else "failed" if final["phase"] == "failed" else "ended"
-            self.tray.notify(f"Batch #{self.watched_session} {verb}", batch_summary(final))
-        self.watched_session = None
-
-    def _phase(self, latest: dict | None, outside: bool) -> str:
-        if latest is not None and latest["phase"] in jobs.LIVE:
-            return latest["phase"]
-        if self.paused:
-            return "paused"
-        return "failed" if self.failed else "outside" if outside else "idle"
-
     def refresh(self, reschedule: bool = True) -> None:
-        on_file = read_status_file()
-        latest = self.launch.shown() if self.launch is not None else on_file
-        live = latest is not None and latest["phase"] in jobs.LIVE
-        # A supervisor's status has no instances to show until its first snapshot.
-        status = latest if live and "slots" in latest else None
-        # From the file: a resume that dies before its status leaves the batch paused.
-        self.paused = paused_status(on_file) if not live else None
-        self.failed = latest if not live and latest and latest["phase"] == "failed" else None
-        outside = not live and not self.paused and ports_in_use()
-        self.running = live or outside or self.paused is not None
-        self._watch_for_finish(status, latest)
-
-        phase = self._phase(latest, outside)
-
-        can_start = phase in ("idle", "paused") or (phase == "failed" and not outside)
-        can_pause = phase in ("running", "starting")
-        can_stop = phase in ("running", "starting", "paused")
-        for btn, on in ((self.start_btn, can_start), (self.pause_btn, can_pause), (self.stop_btn, can_stop)):
-            btn.state(["!disabled"] if on else ["disabled"])
-        self.start_btn.configure(text="▶  Resume" if phase == "paused" else "▶  Start")
-        slots = status["slots"] if status else []
-        in_play = [sl for sl in slots if sl["state"] not in ("done", "removed")]
-        can_add = phase == "running" and len(in_play) < MAX_INSTANCES and len(slots) < PORT_SPAN
-        for w in (self.add_btn, *self.add_inputs):
-            w.state(["!disabled"] if can_add else ["disabled"])
-        self._sync_inputs()
-
-        shown = status or self.paused
-        self.table.empty_text = {"starting": "Starting…", "stopping": "Stopping…",
-                                 "outside": "Running outside this panel"}.get(phase, "No batch running")
-        self.table.update_status(shown)
-        self.feed.update_summary(shown.get("recent") if shown else None,
-                                 shown.get("recent_wins") if shown else None)
-        self._fill_stats(shown)
-        self.footer.set({
-            "starting": "Starting the supervisor…",
-            "outside": "A batch started outside this panel holds the instance ports. Stop it there first.",
-            "stopping": "Stopping: closing games, uploading results and running stats…",
-            "pausing": "Pausing: closing games. Counts are kept.",
-            "paused": "Paused. Resume carries on with the same counts; Stop ends the batch.",
-            "failed": self._failed_line(),
-        }.get(phase, "Closing hides the panel to the tray. Batches keep running."))
         self.train.refresh()
         self.stream.refresh()
-        self._fill_header(phase, shown)
+        self._fill_header()
 
         if reschedule:
             self.root.after(REFRESH_MS, self.refresh)
-
-    def _failed_line(self) -> str:
-        failed = self.failed or {}
-        session = f" #{failed['session']}" if failed.get("session") else ""
-        return f"Batch{session} failed: {failed.get('error')}"
-
-    def _fill_stats(self, status: dict | None) -> None:
-        self.games_bar.delete("all")
-        if status is None:
-            for key, v in self.stat_vals.items():
-                v.set("—")
-                self.stat_labels[key].configure(fg=DIM)
-            self.win_pct.set("")
-            return
-        for lbl in self.stat_labels.values():
-            lbl.configure(fg=GOLD)
-        completed, expected, wins = status["completed"], status["total_expected"], status["wins"]
-        self.stat_vals["batch"].set(f"#{status['session']}")
-        self.stat_vals["games"].set(f"{completed:,} / {expected:,}")
-        self.stat_vals["wins"].set(f"{wins:,}")
-        self.win_pct.set(_win_pct(wins, completed))
-        self.stat_labels["wins"].configure(fg=GOLD if wins else DIM)
-        self.stat_vals["rate"].set(f"{status['rate_per_hour']:.0f}" if status["rate_per_hour"] else "—")
-        self.stat_vals["eta"].set(_fmt_eta(status["eta_secs"]))
-        self._bar(self.games_bar, completed / expected if expected else 0)
 
     @staticmethod
     def _bar(canvas: tk.Canvas, frac: float) -> None:
@@ -2172,12 +1395,11 @@ class ControlPanel:
         if frac > 0:
             canvas.create_rectangle(0, 0, max(px(2), int(w * min(frac, 1))), h, fill=GOLD, width=0)
 
-    def _fill_header(self, batch_phase: str, batch_status: dict | None) -> None:
+    def _fill_header(self) -> None:
         """Each tab's dot, the strip in the shown tab's colour, and the compact view."""
         colours = {
             "train": self.train.mini_line()[0],
             "stream": self.stream.mini_line()[0],
-            "batches": JOB_COLOURS[batch_phase],
         }
         for key, (_label, dot, _line) in self.tab_widgets.items():
             dot.configure(fg=colours[key])
@@ -2185,15 +1407,8 @@ class ControlPanel:
         self.strip.configure(bg=shown if shown != DIM else BORDER)
         if not self.compact:
             return
-        if batch_status is not None:
-            batch = (JOB_COLOURS[batch_phase], f"Batch #{batch_status['session']}   "
-                     f"{batch_status['completed']:,} / {batch_status['total_expected']:,}   "
-                     f"{batch_status['wins']} wins")
-        else:
-            batch = (JOB_COLOURS[batch_phase],
-                     {"idle": "No batch"}.get(batch_phase, f"Batch {batch_phase}"))
         for (dot, text), (colour, line) in zip(self.mini_lines,
-                                               (self.train.mini_line(), self.stream.mini_line(), batch)):
+                                               (self.train.mini_line(), self.stream.mini_line())):
             dot.configure(fg=colour)
             text.set(line)
 
@@ -2203,8 +1418,6 @@ def main() -> None:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except (AttributeError, OSError):
         pass
-    if "--start" in sys.argv[1:]:
-        start_saved_batch()
     if show_running_panel():
         return
     try:

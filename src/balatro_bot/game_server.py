@@ -1,12 +1,6 @@
-"""Game servers: what a bot plays against on a port (see GLOSSARY.md).
-
-Two adapters, the live game (``LiveGame``: Balatro running the balatrobot mod) and the
-simulator (``Jackdaw``: ``sim/jackdaw_adapter/serve.py``). Each knows how to start and
-stop its server, whether it is up, which interpreter its bots run on, how long a bot
-may go without acting before it counts as stuck, and the tag its batches' code version
-carries. Whether a server's responses arrive settled is the server's to say, in its
-``health`` reply; ``read_health`` reads it. The supervisor and the stream start servers
-through this; the bot reads ``read_health``. Standard library and ``config`` only.
+"""The live game on a port: Balatro running the balatrobot mod (``LiveGame``), with
+its per-port save folder and profile unlocking. The stream starts its game through this.
+Standard library and ``config`` only.
 """
 
 from __future__ import annotations
@@ -20,17 +14,16 @@ import subprocess
 import time
 import zipfile
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Literal
 
-from balatro_bot.config import PROFILES_DIR, REPO, SupervisorConfig, venv_python
+from balatro_bot.config import PROFILES_DIR, GameInstall
 
 log = logging.getLogger("game_server")
 
 # The game install (Balatro, Lovely, the balatrobot fork's server), resolved on first use.
-INSTALL = SupervisorConfig()
-JACKDAW_ADAPTER = REPO / "sim" / "jackdaw_adapter" / "serve.py"
+INSTALL = GameInstall()
 REAL_APPDATA = Path(os.environ.get("APPDATA") or (Path.home() / "AppData" / "Roaming"))
 REAL_BALATRO_DIR = REAL_APPDATA / "Balatro"
 GRACEFUL_EXIT_TIMEOUT = 8.0  # seconds to wait for Balatro to finish saving on shutdown
@@ -194,28 +187,10 @@ def listening(port: int) -> bool:
 
 
 @dataclass(frozen=True)
-class Health:
-    """What a server's ``health`` reply says about it."""
-
-    # Every response is the settled game state. The live game answers before money,
-    # joker counters and debuff flags settle, so a bot re-polls before deciding there.
-    settled: bool
-    # Name and version of the simulator ("jackdaw 0.2.6"), "" on the live game.
-    simulator: str
-
-
-def read_health(reply) -> Health:
-    simulator = reply.get("simulator") if isinstance(reply, dict) else None
-    if not simulator:
-        return Health(settled=False, simulator="")
-    return Health(settled=True, simulator=f"{simulator} {reply.get('simulator_version') or ''}".strip())
-
-
-@dataclass(frozen=True)
 class LiveGame:
     """Balatro with the balatrobot mod, served by the fork's ``balatrobot serve``.
 
-    Hidden it runs headless and fast (a batch); visible it is the normal window at
+    Hidden it runs headless and fast; visible it is the normal window at
     normal speed. Its save folder is the port's own copy of the real profile, or with
     ``profile="unlocked"`` everything unlocked, as Jackdaw assumes. With ``log`` the
     server's output goes to that file.
@@ -224,10 +199,6 @@ class LiveGame:
     visible: bool = False
     profile: Literal["copied", "unlocked"] = "copied"
     log: Path | None = None
-
-    name: ClassVar[str] = "live"
-    stall_timeout: ClassVar[float] = 600.0
-    version_tag: ClassVar[str] = ""
 
     def command(self, port: int) -> list[str]:
         cmd = [INSTALL.balatrobot_path, "serve", "--port", str(port),
@@ -257,40 +228,5 @@ class LiveGame:
     def health(self, port: int) -> bool:
         return listening(port)
 
-    def bot_python(self) -> str:
-        return venv_python("bot")
 
-
-@dataclass(frozen=True)
-class Jackdaw:
-    """The Jackdaw simulator behind balatrobot's API (``sim/jackdaw_adapter``), in
-    ``.venv-jackdaw`` or ``$JACKDAW_PYTHON``."""
-
-    python: str = field(default_factory=lambda: venv_python("jackdaw"))
-
-    name: ClassVar[str] = "jackdaw"
-    # A simulator game never goes a minute without an action.
-    stall_timeout: ClassVar[float] = 60.0
-    version_tag: ClassVar[str] = "+jackdaw"
-
-    def available(self) -> bool:
-        return os.path.exists(self.python)
-
-    def command(self, port: int) -> list[str]:
-        return [self.python, "-I", str(JACKDAW_ADAPTER), "--port", str(port)]
-
-    def start(self, port: int, creationflags: int = 0) -> subprocess.Popen:
-        return subprocess.Popen(self.command(port), creationflags=creationflags)
-
-    def stop(self, proc: subprocess.Popen) -> None:
-        if proc.poll() is None:
-            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
-
-    def health(self, port: int) -> bool:
-        return listening(port)
-
-    def bot_python(self) -> str:
-        return venv_python("bot")
-
-
-GameServer = LiveGame | Jackdaw
+GameServer = LiveGame

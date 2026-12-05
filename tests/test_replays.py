@@ -1,47 +1,7 @@
-"""Replays: what the client records and what a replay file holds."""
+"""Replays: what a replay file holds and how it reads back."""
 from __future__ import annotations
 
-import balatrobot
-
-from balatro_bot.infrastructure.client import BalatroClient
 from balatro_bot.replays import REPLAY_VERSION, ReplayWriter, read_replays, replay_record
-
-
-def _client(monkeypatch, fail_on: str | None = None) -> BalatroClient:
-    def call(self, method, params=None):
-        if method == fail_on:
-            raise balatrobot.APIError(name="NOT_ALLOWED", message="no", code=-1)
-        return {"state": "SHOP"}
-
-    monkeypatch.setattr(balatrobot.BalatroClient, "call", call)
-    return BalatroClient(host="127.0.0.1", port=1)
-
-
-def test_nothing_is_recorded_until_a_recording_starts(monkeypatch):
-    client = _client(monkeypatch)
-    client.call("buy", {"card": 0})
-    assert client.recording is None
-
-
-def test_only_requests_that_change_the_game_are_recorded(monkeypatch):
-    client = _client(monkeypatch)
-    client.recording = []
-    client.call("gamestate")
-    client.call("buy", {"card": 0})
-    client.call("health")
-    client.call("next_round")
-    assert client.recording == [["buy", {"card": 0}], ["next_round", None]]
-
-
-def test_a_refused_request_is_not_recorded(monkeypatch):
-    client = _client(monkeypatch, fail_on="use")
-    client.recording = []
-    try:
-        client.call("use", {"consumable": 0})
-    except balatrobot.APIError:
-        pass
-    client.call("play", {"cards": [0, 1]})
-    assert client.recording == [["play", {"cards": [0, 1]}]]
 
 
 def _record(seed: str, **extra) -> dict:

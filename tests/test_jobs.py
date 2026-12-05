@@ -1,4 +1,4 @@
-"""Jobs: status, liveness, claims, requests, commands and spawn, on real files in a temp root."""
+"""Jobs: status, liveness, claims, requests and spawn, on real files in a temp root."""
 
 import json
 import os
@@ -28,14 +28,13 @@ def write_status(job, **status):
 
 
 def test_layout(root):
-    assert jobs.batch().folder == root / "batch"
     assert jobs.learning_run("r1").folder == root / "training" / "r1"
     assert jobs.stream().folder == root / "model_stream"
 
 
 def test_no_status_reads_none(root):
-    assert jobs.batch().status() is None
-    assert not jobs.batch().live()
+    assert jobs.stream().status() is None
+    assert not jobs.stream().live()
 
 
 def test_report_round_trip(root):
@@ -57,17 +56,17 @@ def test_live_phase_with_dead_pid_reads_failed(root, phase):
     assert not job.live()
 
 
-@pytest.mark.parametrize("phase", ["stopped", "finished", "paused"])
+@pytest.mark.parametrize("phase", ["stopped", "finished"])
 def test_ended_phase_with_dead_pid_stays(root, phase):
-    job = jobs.batch()
+    job = jobs.stream()
     write_status(job, phase=phase, pid=dead_pid())
     assert job.status()["phase"] == phase
 
 
 @pytest.mark.parametrize("phase", ["starting", "running"])
-@pytest.mark.parametrize("request_, shown", [("stop", "stopping"), ("pause", "pausing")])
+@pytest.mark.parametrize("request_, shown", [("stop", "stopping")])
 def test_a_request_reads_as_its_phase_while_starting_or_running(root, phase, request_, shown):
-    job = jobs.batch()
+    job = jobs.stream()
     job.report({"phase": phase})
     job.ask(request_)
     assert job.status()["phase"] == shown
@@ -110,18 +109,8 @@ def test_requests_are_seen_until_cleared(root):
     job = jobs.stream()
     job.ask("stop")
     assert job.asked("stop") and job.asked("stop")
-    assert not job.asked("pause")
     job.clear()
     assert not job.asked("stop")
-
-
-def test_commands_come_back_in_order_once(root):
-    job = jobs.batch()
-    for n in range(3):
-        job.send({"op": "add", "n": n})
-    (job.file("commands") / "0.json").write_text("{bad")
-    assert job.take() == [{}, {"op": "add", "n": 0}, {"op": "add", "n": 1}, {"op": "add", "n": 2}]
-    assert job.take() == []
 
 
 def test_write_retries_while_the_file_is_held(root, monkeypatch):
@@ -136,7 +125,7 @@ def test_write_retries_while_the_file_is_held(root, monkeypatch):
 
     monkeypatch.setattr(jobs.os, "replace", held)
     monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
-    job = jobs.batch()
+    job = jobs.stream()
     job.report({"phase": "running"})
     assert len(calls) == 3 and job.status()["phase"] == "running"
 
@@ -147,12 +136,12 @@ def test_a_write_that_never_gets_through_is_skipped(root, monkeypatch):
 
     monkeypatch.setattr(jobs.os, "replace", held)
     monkeypatch.setattr(jobs.time, "sleep", lambda s: None)
-    jobs.batch().report({"phase": "running"})
-    assert jobs.batch().status() is None
+    jobs.stream().report({"phase": "running"})
+    assert jobs.stream().status() is None
 
 
 def test_read_keeps_the_last_good_copy(root):
-    job = jobs.batch()
+    job = jobs.stream()
     job.report({"phase": "running"})
     assert job.status()["phase"] == "running"
     job.file("status.json").write_text("{half")
@@ -210,8 +199,8 @@ def test_a_launch_shows_its_pending_phase_until_the_job_reports(root):
     assert launch.shown()["phase"] == "running"
 
 
-def test_ending_a_paused_batch_shows_stopping_from_the_launch(root):
-    launch = jobs.Launch(jobs.batch(), FakeProc(), pending="stopping")
+def test_a_launch_shows_the_pending_phase_it_was_given(root):
+    launch = jobs.Launch(jobs.stream(), FakeProc(), pending="stopping")
     assert launch.shown()["phase"] == "stopping"
 
 
@@ -236,7 +225,7 @@ def test_a_silent_exit_fails_with_its_code(root):
 
 
 def test_a_launch_that_reported_then_exited_shows_the_job(root):
-    job = jobs.batch()
+    job = jobs.stream()
     proc = FakeProc()
     launch = jobs.Launch(job, proc)
     job.report({"phase": "finished"})

@@ -5,7 +5,7 @@
 - **Balatro** (Steam)
 - **[Lovely](https://github.com/ethangreen-dev/lovely-injector)** mod loader for Balatro
 - **[Steamodded](https://github.com/Steamodded/smods)** mod framework — required by balatrobot
-- **[balatrobot mod](https://github.com/DrLatBC/balatrobot)** (our fork) installed into Balatro — provides the JSON-RPC server the bot talks to
+- **[balatrobot mod](https://github.com/DrLatBC/balatrobot)** (our fork) installed into Balatro — provides the JSON-RPC server the stream's player talks to
 - **Python 3.13+**
 
 > **Why our fork?** Jack Potts requires API fields and fixes not yet in [upstream balatrobot](https://github.com/coder/balatrobot): edition scoring values, joker ability data, The Ox's locked hand, Ancient Joker suit, The Idol's round-target card, boss blind forcing, endless mode support, and several endpoint hang fixes. A [PR is open](https://github.com/coder/balatrobot/pull/181) to merge most of these upstream — once accepted, the official mod will work for those changes. Until then, use our fork.
@@ -15,11 +15,11 @@
 ```bash
 git clone https://github.com/DrLatBC/JackPotts.git
 cd JackPotts
-pip install -e ".[dev,runtime]"
+pip install -e ".[dev]"
 pip install -e ../balatrobot     # our fork, cloned next to this repo
 ```
 
-The `dev` extra adds `pytest` and related tooling. Installing the fork editable provides both the `balatrobot` client library and the `balatrobot serve` CLI the supervisor launches, so fork changes apply without reinstalling. Don't run the server through `uvx balatrobot`: that pulls the latest PyPI release, which can drift ahead of the fork's Lua mod installed in Balatro.
+The `dev` extra adds `pytest` and related tooling. Installing the fork editable provides both the `balatrobot` client library and the `balatrobot serve` CLI the stream launches, so fork changes apply without reinstalling. Don't run the server through `uvx balatrobot`: that pulls the latest PyPI release, which can drift ahead of the fork's Lua mod installed in Balatro.
 
 ## Environment config
 
@@ -30,22 +30,22 @@ BALATRO_EXE=G:\SteamLibrary\steamapps\common\Balatro\Balatro.exe
 LOVELY_DLL=G:\SteamLibrary\steamapps\common\Balatro\version.dll
 ```
 
-Adjust paths to match your Steam library. The supervisor finds `balatrobot` next to the Python running it; set `BALATROBOT_EXE` only to point at a different install.
+Adjust paths to match your Steam library. The stream finds `balatrobot` next to the Python running it; set `BALATROBOT_EXE` only to point at a different install.
 
 ### Optional: JackPotts dashboard
 
-To push per-game data to a dashboard instance, add:
+To push learning runs to a dashboard instance, add:
 
 ```ini
 JACKPOTTS_URL=https://your-dashboard.example
 JACKPOTTS_API_KEY=...
 ```
 
-Leaving these blank disables the dashboard client entirely — the bot runs the same, just without remote reporting. See [dashboard.md](dashboard.md) for details.
+Leaving these blank disables the dashboard client entirely: everything runs the same, just without remote reporting.
 
 ## Build the scoring kernel
 
-`kernel/` holds hand search and scoring in Rust, and it is the bot's only scorer: the bot stops at import if it isn't built. It needs Rust (`winget install --id Rustlang.Rustup -e`) and, on Windows, Visual Studio's "Desktop development with C++" workload with a Windows SDK. Build it into the bot's environment from the repo root:
+`kernel/` holds hand search and scoring in Rust, and it is the only scorer: the code that uses it stops at import if it isn't built. It needs Rust (`winget install --id Rustlang.Rustup -e`) and, on Windows, Visual Studio's "Desktop development with C++" workload with a Windows SDK. Build it into the panel's environment, `.venv`, from the repo root:
 
 ```powershell
 $env:VIRTUAL_ENV = "$PWD\.venv"
@@ -64,7 +64,11 @@ Set-Location ..\..
 .venv-rl\Scripts\python.exe -m pip install --force-reinstall --no-deps (Get-ChildItem dist\jackpotts_kernel-*.whl | Select-Object -Last 1).FullName
 ```
 
-Rebuild after any change under `kernel/`, and only between batches: a running bot holds the built module open. `tests/test_kernel_cases.py` checks the kernel against its saved answers (`tests/kernel_expected.json`) on generated hands and lineups; the live game is the real check, through the scoring logs.
+Rebuild after any change under `kernel/`, and only while no learning run or stream is playing: a running one holds the built module open. `tests/test_kernel_cases.py` checks the kernel against its saved answers (`tests/kernel_expected.json`) on generated hands and lineups.
+
+## Learning environment
+
+The learning code runs from its own environment, `.venv-rl`; the [README](../README.md#how-the-model-learns) has its setup.
 
 ## GPU learning runs (optional)
 

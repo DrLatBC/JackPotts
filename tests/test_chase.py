@@ -270,60 +270,6 @@ class TestGenerateChases:
 # MC EV respects hand levels
 # ---------------------------------------------------------------------------
 
-class TestMCEvUsesHandLevels:
-    def test_leveled_pair_beats_base_flush_chase_via_mc(self):
-        """MC EV of keeping a leveled Pair should beat the EV of chasing a base Flush."""
-        from balatro_bot.domain.scoring.draws import seed_draws
-        from balatro_bot.context import RoundContext
-        from balatro_bot.strategy import compute_strategy
-        from balatro_bot.domain.scoring.search import best_hand
-        from balatro_bot.domain.policy.discard_policy import _expected_play_value
-        from tests.conftest import joker
-
-        hand = [card("K", "S"), card("K", "C"),
-                card("A", "H"), card("9", "H"), card("5", "H"),
-                card("7", "D"), card("3", "D"), card("2", "D")]
-        deck = _deck_excluding_hand(hand)
-
-        hand_levels = {
-            "Pair": {"chips": 70, "mult": 6, "level": 5},
-            "Flush": {"chips": 35, "mult": 4, "level": 1},
-            "High Card": {"chips": 5, "mult": 1, "level": 1},
-            "Straight": {"chips": 30, "mult": 4, "level": 1},
-            "Two Pair": {"chips": 20, "mult": 2, "level": 1},
-            "Three of a Kind": {"chips": 30, "mult": 3, "level": 1},
-            "Full House": {"chips": 40, "mult": 4, "level": 1},
-            "Four of a Kind": {"chips": 60, "mult": 7, "level": 1},
-        }
-
-        # Need at least one joker so best_hand uses total-based ranking rather
-        # than hand-type priority (without jokers, a base Full House would be
-        # picked over a higher-scoring leveled Pair).
-        jokers_list = [joker("j_duo")]   # Pair-specific joker, amplifies leveled Pair
-
-        ctx = RoundContext(
-            blind_score=5000, blind_name="", chips_scored=0,
-            chips_remaining=5000, hands_left=4, discards_left=3,
-            hand_cards=hand, hand_levels=hand_levels, jokers=jokers_list,
-            best=best_hand(hand, hand_levels=hand_levels, jokers=jokers_list),
-            money=5, ante=1, round_num=1, min_cards=1,
-            strategy=compute_strategy(jokers_list, hand_levels),
-            deck_cards=deck,
-        )
-        seed_draws(42)
-        pair_ev = _expected_play_value([0, 1], ctx)             # keep leveled Pair
-        seed_draws(42)
-        flush_ev = _expected_play_value([2, 3, 4], ctx)         # chase Flush
-
-        assert pair_ev > flush_ev, (
-            f"Leveled Pair EV ({pair_ev:.0f}) should beat Flush-chase EV ({flush_ev:.0f})"
-        )
-
-
-# ---------------------------------------------------------------------------
-# cards_not_in sort order — debuff as tiebreaker
-# ---------------------------------------------------------------------------
-
 class TestCardsNotInDebuffPriority:
     def test_debuffed_card_with_affinity_survives_over_junk(self):
         """A debuffed King with high rank affinity should survive over a non-debuffed 2."""
