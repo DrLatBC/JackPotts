@@ -19,6 +19,9 @@ main lines' states, on moves drawn from the policy. Instead of the drift penalty
 points, each step's loss carries ``beta`` times an estimate of how far the policy has moved
 from its start on those states (``one_step``'s ``pull``).
 
+Those three ways of collecting an update's games are game sources (``rl.sources``):
+``train`` learns from whatever its source collects.
+
 ``--deck`` and ``--stake`` (the panel's names) set what the run plays and is evaluated on;
 ``--win-bonus`` the points a win adds on top of a third per blind beaten; ``--endless-bonus``
 (above 0) plays won games on into endless mode at that many points per endless ante;
@@ -50,22 +53,21 @@ import json
 import shutil
 import sys
 import time
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-from rl.branch import BranchPlay, tally
+from rl import sources
 from rl.evaluate import eval_seed, game_setup, model_file, playstyle, summary
 from rl.model import (
     VALUE_SCALE, Policy, Prepared, act, load_model, load_optimizer, on, pick_device, save_model,
     save_optimizer, scored,
 )
-from rl.selfplay import SelfPlay, advantages, same_seed_scores
-from rl.parallel import ParallelPlay, ParallelSelfPlay, play_split
-from rl.starts import StartPool
+from rl.parallel import play_split
+from rl.selfplay import SelfPlay
+from rl.sources import explained
 from rl.table import DECK, STAKE, Reward
 
 from balatro_bot.eval_compare import compare, describe  # noqa: E402  (src is on the path once rl is imported)
@@ -89,37 +91,11 @@ def below_normal_priority() -> None:
 
 
 @torch.no_grad()
-def copy_logp(copy: Policy, prep: Prepared, batch: int = 2048) -> np.ndarray:
-    """How likely the copy finds each stored action."""
-    out = np.zeros(prep.n, np.float32)
-    for at in range(0, prep.n, batch):
-        idx = np.arange(at, min(at + batch, prep.n))
-        out[idx] = scored(copy, prep, idx)[0].cpu().numpy()
-    return out
-
-
-@torch.no_grad()
 def agreement(model: Policy, copy: Policy, prep: Prepared, n: int, rng) -> float:
     """On ``n`` of the steps, how often the model's most likely action is the copy's."""
     idx = np.sort(rng.choice(prep.n, min(n, prep.n), replace=False))
     a, b = act(model, prep, idx)[0], act(copy, prep, idx)[0]
     return float(np.mean([x == y for x, y in zip(a, b)]))
-
-
-def explained(target: np.ndarray, guess: np.ndarray) -> float:
-    """1 when the guess is exact, 0 when it is no better than the average."""
-    var = float(np.var(target))
-    return float("nan") if var == 0 else 1.0 - float(np.var(target - guess)) / var
-
-
-def seed_share(points: np.ndarray) -> float:
-    """Of the spread in points between games, the share that comes with the seed
-    (rows: seeds, columns: plays of it). 0 when the seed tells nothing, 1 when every
-    play of a seed scores the same."""
-    within = float(points.var(1, ddof=1).mean())
-    between = float(points.mean(1).var(ddof=1)) - within / points.shape[1]
-    total = between + within
-    return float("nan") if total <= 0 else max(between, 0.0) / total
 
 
 def replace_ns(args: argparse.Namespace, **changes) -> argparse.Namespace:
@@ -250,25 +226,7 @@ def train(args) -> int:
         load_optimizer(folder.optimizer, opt)
     setup = game_setup(args.deck, args.stake)
     deck, stake = setup
-    reward = Reward.from_args(vars(args))
-    pool = None
-    if args.branch_rate:
-        if args.start_share:
-            pool = StartPool(args.start_pool)
-            if args.resume:
-                pool.load(folder.pool)
-        branch_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
-                         stake=stake, reward=reward, rate=args.branch_rate, draws=args.draws,
-                         pool=pool, start_share=args.start_share)
-        games = (ParallelPlay(args.run, workers=args.workers, threads=args.worker_threads, **branch_kw)
-                 if args.workers > 1 else BranchPlay(args.run, **branch_kw))
-        games.next_start = state.get("next_start", 0)
-    else:
-        play_kw = dict(seed=args.seed + state["updates"], first=state["next_seed"], deck=deck,
-                       stake=stake, reward=reward)
-        games = (ParallelSelfPlay(args.run, workers=args.workers, threads=args.worker_threads,
-                                  **play_kw)
-                 if args.workers > 1 and args.plays > 1 else SelfPlay(args.run, **play_kw))
+    source = sources.for_run(args, state, folder, Reward.from_args(vars(args)), deck, stake)
     rng = np.random.default_rng(args.seed + state["updates"])
     eval_seeds = [(eval_seed(i), deck, stake) for i in range(1, args.eval_games + 1)]
     report(status, phase="running", copy=meta["copy"], beta=state["beta"], doing="playing",
@@ -277,67 +235,30 @@ def train(args) -> int:
         save_model(folder.latest, model, {**meta, "updates": 0})
         evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
     began = time.perf_counter() - state["seconds"]
-    learn_args = replace_ns(args, value_coef=0.0) if args.plays > 1 else args
     while state["seconds"] < args.hours * 3600:
         if jobs.learning_run(args.run).asked("stop"):
-            if isinstance(games, (ParallelPlay, ParallelSelfPlay)):
-                games.close()
+            source.close()
             report(status, phase="stopped", doing="")
             jobs.learning_run(args.run).clear()
             return 0
         t0 = time.perf_counter()
         beta = state["beta"] if state["fade_seconds"] <= 0 else \
             state["beta"] * max(0.0, 1.0 - state["seconds"] / state["fade_seconds"])
-        check = pull = None
-        if args.branch_rate:
-            batch = games.play(model, args.decisions_per_step)
-            t1 = time.perf_counter()
-            prep, check_prep = Prepared(batch.examples), Prepared(batch.states)
-            check = (check_prep, batch.state_logp)
-            start_logp = copy_logp(copy, check_prep)
-            pull = (start_logp, beta)
-            drift = batch.state_logp - start_logp
-            adv, old_logp, finished = batch.adv, batch.logp, batch.finished
-            restarts = [g for g in finished if g.get("start")]
-            finished = [g for g in finished if not g.get("start")]
-            counts = tally(batch.decisions)
-            whole = counts["all"]
-            extra = {"tied share": whole["tied"] / max(whole["n"], 1),
-                     "rejoined share": whole["joined"] / max(whole["n"], 1)}
-            with folder.decisions.open("a") as f:
-                f.write(json.dumps({"update": state["updates"] + 1, **counts}) + "\n")
-        elif args.plays > 1:
-            total = args.games_per_step or args.seeds * args.plays
-            played = games.whole_games(model, total, parallel=args.seeds * args.plays,
-                                       repeat=args.plays)
-            t1 = time.perf_counter()
-            prep = Prepared(played.examples)
-            drift = played.logp - copy_logp(copy, prep)
-            adv, _ = same_seed_scores(played, args.plays, beta * drift)
-            ret = np.zeros(prep.n, np.float32)
-            old_logp, finished = played.logp, played.results
-            points = np.array([g["points"] for g in finished]).reshape(-1, args.plays)
-            extra = {"seed luck share": seed_share(points)}
+        got = source.collect(model, copy, beta)
+        norm = (got.adv - got.adv.mean()) / (got.adv.std() + 1e-8)
+        if source.one_step:
+            stats = one_step(model, opt, got.prep, got.old_logp, norm, state, args, rng,
+                             check=got.check, pull=got.pull)
+        elif got.ret is None:
+            stats = update(model, opt, got.prep, got.old_logp, norm, np.zeros(got.prep.n, np.float32),
+                           replace_ns(args, value_coef=0.0), rng)
         else:
-            r = games.collect(model, args.slots, args.ticks)
-            t1 = time.perf_counter()
-            prep = Prepared(r.examples)
-            drift = r.logp - copy_logp(copy, prep)
-            adv, ret = advantages(replace(r, reward=r.reward - beta * drift), args.lam)
-            old_logp, finished = r.logp, r.finished
-            extra = {"value explained": explained(ret, r.value)}
-        norm = (adv - adv.mean()) / (adv.std() + 1e-8)
-        if args.games_per_step or args.branch_rate:
-            stats = one_step(model, opt, prep, old_logp, norm, state, args, rng, check=check, pull=pull)
-        else:
-            stats = update(model, opt, prep, old_logp, norm, ret, learn_args, rng)
+            stats = update(model, opt, got.prep, got.old_logp, norm, got.ret, args, rng)
         t2 = time.perf_counter()
         state["updates"] += 1
         state["seconds"] = time.perf_counter() - began
-        state["next_seed"] = games.next_seed
-        if pool is not None:
-            state["next_start"] = games.next_start
-        state["steps"] += prep.n
+        state["steps"] += got.prep.n
+        finished = got.finished
         state["games"] += len(finished)
         line = {
             "update": state["updates"], "hours": state["seconds"] / 3600,
@@ -348,40 +269,33 @@ def train(args) -> int:
             "won": int(sum(g["won"] for g in finished)),
             "mean final ante": float(np.mean([g["ante"] for g in finished])) if finished else None,
             "cut short": [g["cut"] for g in finished if g["cut"]],
-            "drift": float(drift.mean()),
-            "agreement with copy": agreement(model, copy, prep if check is None else check[0],
+            "drift": float(got.drift.mean()),
+            "agreement with copy": agreement(model, copy, got.prep if got.check is None else got.check[0],
                                              1024, rng),
-            "play s": t1 - t0, "learn s": t2 - t1, **extra, **stats,
+            "play s": got.play_seconds, "learn s": t2 - t0 - got.play_seconds,
+            **got.shown, **stats, **got.after,
         }
-        if args.branch_rate:
-            line.update({"decisions": whole["n"], "untied": whole["main better"] + whole["drawn better"],
-                         "main better": whole["main better"], "drawn better": whole["drawn better"]})
-        if pool is not None:
-            line.update({"restarts finished": len(restarts),
-                         "restarts won": int(sum(g["won"] for g in restarts)), **pool.stats()})
         with folder.log.open("a") as f:
             f.write(json.dumps(line) + "\n")
-        shown = " ".join(f"{k.split()[0]} {v:.2f}" for k, v in extra.items())
+        shown = " ".join(f"{k.split()[0]} {v:.2f}" for k, v in got.shown.items())
         moved = (f"change {stats['change']:.4f}  lr {stats['lr']:.1e}  tries {stats['tries']}"
                  if "change" in stats else f"clip {stats['clipped']:.3f}")
         print(f"u{line['update']:>4} {line['hours']:5.2f}h  games {state['games']:>7}  pts "
               f"{line['points per finished game'] or 0:5.2f}  drift {line['drift']:.3f}  "
               f"agree {line['agreement with copy']:.3f}  {shown}  "
               f"ent {stats['entropy']:.2f}  {moved}  "
-              + (f"starts {line['restarts finished']} pool {line['pool']}  " if pool is not None else "")
+              + (f"starts {line['restarts finished']} pool {line['pool']}  " if "pool" in line else "")
               + f"play {line['play s']:.0f}s learn {line['learn s']:.0f}s", flush=True)
         save_model(folder.latest, model, {**meta, "updates": state["updates"]})
         save_optimizer(folder.optimizer, opt)
-        if pool is not None:
-            pool.save(folder.pool)
+        source.save(state)
         write_json(folder.state_file, state)
         report(status, **progress(state, args), **run_folder.numbers(line))
         if args.eval_every and state["seconds"] >= state["next_eval"]:
             state["next_eval"] = state["seconds"] + args.eval_every * 3600
             evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
             write_json(folder.state_file, state)
-    if isinstance(games, (ParallelPlay, ParallelSelfPlay)):
-        games.close()
+    source.close()
     evaluate_and_report(model, folder, state, eval_seeds, status, args.workers)
     if args.final_check:
         final_check(model, copy, folder, state, args.final_check, status, setup, args.workers)

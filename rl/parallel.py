@@ -1,5 +1,7 @@
 """Play split over worker processes, joined into one learning step: branch play
-(``ParallelPlay``) and same-seed whole games (``ParallelSelfPlay``).
+(``ParallelPlay``) and same-seed whole games (``ParallelSelfPlay``). Both run their
+processes through ``Workers``: each message carries the current weights and the mode's
+share of the work, each reply that share's games.
 
 One process plays about as fast with 2 torch threads as with 4, so a step's decisions come
 in about ``workers`` times as fast when each worker plays its share side by side. Each
@@ -130,30 +132,94 @@ def cpu_spawn():
             os.environ["__PYVENV_LAUNCHER__"] = before
 
 
-def _worker(conn, kw: dict, threads: int) -> None:
+def cpu_weights(model: Policy) -> dict:
+    """The model's weights as CPU tensors, to send to a worker."""
+    return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+
+def _serve(conn, setup, kw: dict, threads: int) -> None:
+    """A worker's loop. ``setup(kw)`` returns its job, called with the model and the rest
+    of each message after the weights; its result goes back as ``("ok", result)``, an
+    exception as ``("error", traceback)``. ``None`` ends the loop."""
     torch.set_num_threads(threads)
-    torch.manual_seed(kw["seed"])
-    pool_size = kw.pop("pool_size")
-    pool = starts.StartPool(pool_size) if pool_size else None
-    games = BranchPlay(**kw, pool=pool)
+    job = setup(kw)
     model = None
     while True:
         msg = conn.recv()
         if msg is None:
             return
         try:
-            config, state, decisions, rows = msg
+            config, state, *rest = msg
             if model is None:
                 model = Policy(**config)
             model.load_state_dict(state)
             model.eval()
-            if pool is not None:
-                set_pool(pool, rows)
-            batch = games.play(model, decisions)
-            conn.send(("ok", batch, games.next_seed, games.next_start,
-                       pool_rows(pool) if pool is not None else None))
+            conn.send(("ok", job(model, *rest)))
         except Exception:
             conn.send(("error", traceback.format_exc()))
+
+
+class Workers:
+    """Play processes on ``.venv-rl``'s Python, worker ``w`` running ``setup(kws[w])``'s
+    job (``_serve``) with ``threads`` torch threads. ``setup`` must be a module-level
+    function: it is sent to the processes."""
+
+    def __init__(self, setup, kws: list[dict], threads: int) -> None:
+        self.procs: list = []
+        self.conns: list = []
+        with cpu_spawn() as ctx:
+            for kw in kws:
+                parent, child = ctx.Pipe()
+                p = ctx.Process(target=_serve, args=(child, setup, kw, threads), daemon=True)
+                p.start()
+                self.procs.append(p)
+                self.conns.append(parent)
+
+    def ask(self, model: Policy, messages: list[tuple | None]) -> list:
+        """Each worker's job run on the model's weights and its message (none sent to a
+        worker whose message is None); the results in worker order, the skipped left out.
+        A worker's error closes them all and is raised here."""
+        state = cpu_weights(model)
+        sent = []
+        for conn, msg in zip(self.conns, messages):
+            if msg is not None:
+                conn.send((model.config, state, *msg))
+                sent.append(conn)
+        got = [conn.recv() for conn in sent]
+        failed = [g[1] for g in got if g[0] == "error"]
+        if failed:
+            self.close()
+            raise RuntimeError("a play worker failed:\n" + failed[0])
+        return [g[1] for g in got]
+
+    def close(self) -> None:
+        for conn in self.conns:
+            try:
+                conn.send(None)
+            except (BrokenPipeError, OSError):
+                pass
+        for p in self.procs:
+            p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+        self.procs, self.conns = [], []
+
+
+# -- branch play over workers ----------------------------------------------------------
+
+
+def _branch_job(kw: dict):
+    torch.manual_seed(kw["seed"])
+    pool_size = kw.pop("pool_size")
+    pool = starts.StartPool(pool_size) if pool_size else None
+    games = BranchPlay(**kw, pool=pool)
+
+    def play(model: Policy, decisions: int, rows: dict | None):
+        if pool is not None:
+            set_pool(pool, rows)
+        batch = games.play(model, decisions)
+        return batch, games.next_seed, games.next_start, pool_rows(pool) if pool is not None else None
+    return play
 
 
 class ParallelPlay:
@@ -166,84 +232,44 @@ class ParallelPlay:
         self.run, self.workers, self.threads, self.seed = run, workers, threads, seed
         self.next_seed, self.next_start = first, 0
         self.pool, self.kw = pool, kw
-        self.procs: list = []
-        self.conns: list = []
+        self.procs: Workers | None = None
 
-    def _start(self) -> None:
-        with cpu_spawn() as ctx:
-            for w in range(self.workers):
-                parent, child = ctx.Pipe()
-                kw = {**self.kw, "seed": self.seed * 1000 + w, "first": self.next_seed + w,
-                      "stride": self.workers, "first_start": self.next_start + w,
-                      "pool_size": self.pool.size if self.pool is not None else 0}
-                p = ctx.Process(target=_worker, args=(child, {"run": self.run, **kw}, self.threads),
-                                daemon=True)
-                p.start()
-                self.procs.append(p)
-                self.conns.append(parent)
+    def _start(self) -> Workers:
+        return Workers(_branch_job, [
+            {"run": self.run, **self.kw, "seed": self.seed * 1000 + w, "first": self.next_seed + w,
+             "stride": self.workers, "first_start": self.next_start + w,
+             "pool_size": self.pool.size if self.pool is not None else 0}
+            for w in range(self.workers)], self.threads)
 
     def play(self, model: Policy, decisions: int) -> Batch:
         """Play until about ``decisions`` untied decisions have resolved, split evenly."""
-        if not self.procs:
-            self._start()
-        state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+        if self.procs is None:
+            self.procs = self._start()
         rows = pool_rows(self.pool) if self.pool is not None else None
         share = -(-decisions // self.workers)
-        for conn in self.conns:
-            conn.send((model.config, state, share, rows))
-        got = [conn.recv() for conn in self.conns]
-        failed = [g[1] for g in got if g[0] == "error"]
-        if failed:
-            self.close()
-            raise RuntimeError("a play worker failed:\n" + failed[0])
-        self.next_seed = max(g[2] for g in got)
-        self.next_start = max(g[3] for g in got)
+        got = self.procs.ask(model, [(share, rows)] * self.workers)
+        self.next_seed = max(g[1] for g in got)
+        self.next_start = max(g[2] for g in got)
         if self.pool is not None:
             copies = []
             for g in got:
                 c = starts.StartPool(self.pool.size)
-                set_pool(c, g[4])
+                set_pool(c, g[3])
                 copies.append(c)
             merge_pools(self.pool, copies)
-        return join_batches([g[1] for g in got])
+        return join_batches([g[0] for g in got])
 
     def close(self) -> None:
-        _close(self.procs, self.conns)
-        self.procs, self.conns = [], []
-
-
-def _close(procs: list, conns: list) -> None:
-    for conn in conns:
-        try:
-            conn.send(None)
-        except (BrokenPipeError, OSError):
-            pass
-    for p in procs:
-        p.join(timeout=10)
-        if p.is_alive():
-            p.terminate()
+        if self.procs is not None:
+            self.procs.close()
+            self.procs = None
 
 
 # -- same-seed games over workers -----------------------------------------------------
 
 
-def _games_worker(conn, kw: dict, threads: int) -> None:
-    torch.set_num_threads(threads)
-    games = SelfPlay(**kw)
-    model = None
-    while True:
-        msg = conn.recv()
-        if msg is None:
-            return
-        try:
-            config, state, numbers, parallel, repeat = msg
-            if model is None:
-                model = Policy(**config)
-            model.load_state_dict(state)
-            model.eval()
-            conn.send(("ok", games.games_on(model, numbers, parallel, repeat)))
-        except Exception:
-            conn.send(("error", traceback.format_exc()))
+def _games_job(kw: dict):
+    return SelfPlay(**kw).games_on
 
 
 def join_games(parts: list[Games]) -> Games:
@@ -266,47 +292,27 @@ class ParallelSelfPlay:
         self.run, self.workers, self.threads, self.seed = run, workers, threads, seed
         self.next_seed = first
         self.kw = kw
-        self.procs: list = []
-        self.conns: list = []
-
-    def _start(self) -> None:
-        with cpu_spawn() as ctx:
-            for w in range(self.workers):
-                parent, child = ctx.Pipe()
-                kw = {"run": self.run, **self.kw, "seed": self.seed * 1000 + w}
-                p = ctx.Process(target=_games_worker, args=(child, kw, self.threads), daemon=True)
-                p.start()
-                self.procs.append(p)
-                self.conns.append(parent)
+        self.procs: Workers | None = None
 
     def whole_games(self, model: Policy, total: int, parallel: int = 64, repeat: int = 1) -> Games:
         """``SelfPlay.whole_games``: ``total`` games, ``repeat`` plays of each new seed,
         about ``parallel`` at a time across the workers."""
-        if not self.procs:
-            self._start()
+        if self.procs is None:
+            self.procs = Workers(_games_job, [{"run": self.run, **self.kw, "seed": self.seed * 1000 + w}
+                                              for w in range(self.workers)], self.threads)
         groups = -(-total // repeat)
         if groups * repeat != total:
             raise ValueError("parallel same-seed play needs whole seeds: total a multiple of repeat")
         numbers = list(range(self.next_seed, self.next_seed + groups))
         self.next_seed += groups
-        state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         share = max(1, parallel // self.workers)
-        sent = []
-        for w, conn in enumerate(self.conns):
-            mine = numbers[w::self.workers]
-            if mine:
-                conn.send((model.config, state, mine, share, repeat))
-                sent.append(conn)
-        got = [conn.recv() for conn in sent]
-        failed = [g[1] for g in got if g[0] == "error"]
-        if failed:
-            self.close()
-            raise RuntimeError("a play worker failed:\n" + failed[0])
-        return join_games([g[1] for g in got])
+        mine = [numbers[w::self.workers] for w in range(self.workers)]
+        return join_games(self.procs.ask(model, [(m, share, repeat) if m else None for m in mine]))
 
     def close(self) -> None:
-        _close(self.procs, self.conns)
-        self.procs, self.conns = [], []
+        if self.procs is not None:
+            self.procs.close()
+            self.procs = None
 
 
 # -- evaluation games over workers ----------------------------------------------------
@@ -328,7 +334,7 @@ def play_split(model: Policy, games: list[tuple[str, str, int]], workers: int, *
     from rl.evaluate import play
     if workers <= 1:
         return play(model, games, **kw)
-    state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    state = cpu_weights(model)
     chunks = [games[w::workers] for w in range(workers)]
     with cpu_spawn() as ctx:
         pool = ctx.Pool(workers)

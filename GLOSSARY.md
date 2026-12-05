@@ -162,6 +162,10 @@ _Avoid_: Run setting (that is how a run's chosen options are shown), parameter
 A saved policy (`latest.pt`, `u#####.pt`, `start.pt`, the copies in `rl/data/models/`) with its settings, its meta and the Jackdaw and action versions it plays, beside its optimizer state (`optim.pt`). Saved and loaded only by `rl.model`.
 _Avoid_: Model file, weights (alone)
 
+**Game source**:
+Where a learning run's updates get what they learn from (`rl.sources`): branch play, same-seed games or value-head rollouts, each in one process or over play workers. It plays, judges the moves and saves what the next update and a resume carry on from.
+_Avoid_: Mode, method (the Train tab's name for the choice), collector
+
 **Move log-probability**:
 The log of how likely the policy finds a move: its type, its item and its cards together, from one pass through the heads (`rl.model.Heads`). Play records it and learning recomputes it.
 _Avoid_: Action score, logit

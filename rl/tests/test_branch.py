@@ -12,7 +12,7 @@ import pytest
 import torch
 from jackdaw.env.action_space import ActionType
 
-from rl import branch, dataset, ppo
+from rl import branch, dataset, ppo, sources
 from rl.branch import BranchPlay, tally
 from rl.evaluate import game_setup
 from rl.model import Policy, Prepared, act, save_model, scored
@@ -216,7 +216,7 @@ def test_the_pull_alone_moves_the_policy_toward_its_start(model, batch):
     start = Policy(width=32, layers=1).eval()
     policy = copy.deepcopy(model)
     check = Prepared(batch.states)
-    start_logp = ppo.copy_logp(start, check)
+    start_logp = sources.copy_logp(start, check)
 
     def away():
         with torch.no_grad():
