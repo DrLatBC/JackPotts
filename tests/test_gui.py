@@ -405,3 +405,97 @@ def test_the_panel_stops_and_pauses_through_the_batch_requests(sup_files):
     jobs.batch().report({"phase": "running"})
     jobs.batch().ask("pause")
     assert gui.read_status()["phase"] == "pausing"
+
+
+class _Widget:
+    """Any panel widget the batch tab's refresh touches, recording nothing."""
+
+    def __getattr__(self, name):
+        return self
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+
+class _Proc:
+    def __init__(self, code=None):
+        self.returncode = code
+
+    def poll(self):
+        return self.returncode
+
+
+@pytest.fixture
+def batch_tab(status_file, monkeypatch):
+    """The Batch tab's refresh on a panel without a window: what it shows lands in ``seen``."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gui, "ports_in_use", lambda *a, **k: False)
+    cp = object.__new__(gui.ControlPanel)
+    for name in ("start_btn", "pause_btn", "stop_btn", "add_btn", "table", "feed", "train", "stream"):
+        setattr(cp, name, _Widget())
+    cp.add_inputs, cp.launch, cp.watched_session = [], None, None
+    cp._sync_inputs = lambda: None
+    cp._fill_stats = lambda shown: None
+    cp.seen = {}
+    cp._fill_header = lambda phase, shown: cp.seen.update(phase=phase)
+    cp.footer = SimpleNamespace(set=lambda text: cp.seen.update(footer=text))
+    cp.tray = SimpleNamespace(notify=lambda title, body: None)
+    return cp
+
+
+def test_a_supervisor_that_exits_before_its_status_shows_failed(batch_tab):
+    jobs.batch().file("console.log").write_text("supervisor: error: argument -n: invalid int value\n")
+    batch_tab.launch = jobs.Launch(jobs.batch(), _Proc(2))
+    batch_tab.refresh(reschedule=False)
+    assert batch_tab.seen == {"phase": "failed",
+                              "footer": "Batch failed: supervisor: error: argument -n: invalid int value"}
+
+
+def test_a_resume_that_exits_before_its_status_leaves_the_batch_paused(batch_tab):
+    batch_tab.launch = jobs.Launch(jobs.batch(), _Proc())
+    jobs.batch().report({"phase": "paused", "resume": {}, "session": 4})
+    batch_tab.launch.at += 1
+    batch_tab.launch.proc.returncode = 1
+    batch_tab.refresh(reschedule=False)
+    assert batch_tab.seen["phase"] == "paused"
+
+
+@pytest.mark.parametrize("pending", ["starting", "stopping"])
+def test_a_claimed_supervisor_shows_its_phase_before_its_first_snapshot(batch_tab, pending):
+    batch_tab.launch = jobs.Launch(jobs.batch(), _Proc(), pending)
+    batch_tab.refresh(reschedule=False)
+    assert batch_tab.seen["phase"] == pending
+    jobs.batch().claim(phase=pending)
+    batch_tab.refresh(reschedule=False)
+    assert batch_tab.seen["phase"] == pending
+
+
+@pytest.mark.parametrize("starting, batch, run, stream, asked", [
+    ("batch", False, "r1", "running", ["Learning run r1", "The stream"]),
+    ("learning run", True, "r1", "starting", ["A bot batch", "Learning run r1", "The stream"]),
+    ("stream", True, None, "running", ["A bot batch"]),
+    ("stream", False, "r1", "idle", ["Learning run r1"]),
+    ("learning run", False, None, "idle", []),
+])
+def test_starting_any_job_asks_about_each_other_one_playing(monkeypatch, starting, batch, run, stream, asked):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gui, "batch_active", lambda: batch)
+    seen = []
+    panel = SimpleNamespace(train=SimpleNamespace(playing={run} if run else set()),
+                            stream=SimpleNamespace(phase=stream),
+                            _overlap_ok=lambda other: seen.append(other) or True)
+    assert gui.ControlPanel._others_ok(panel, starting)
+    assert seen == asked
+
+
+def test_a_no_to_any_other_job_stops_the_start(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(gui, "batch_active", lambda: True)
+    seen = []
+    panel = SimpleNamespace(train=SimpleNamespace(playing={"r1"}), stream=SimpleNamespace(phase="running"),
+                            _overlap_ok=lambda other: seen.append(other) or other != "A bot batch")
+    assert not gui.ControlPanel._others_ok(panel, "stream")
+    assert seen == ["A bot batch"]

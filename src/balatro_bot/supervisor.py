@@ -995,7 +995,7 @@ def main() -> None:
 
     if args.finish_paused:
         sup = Supervisor.from_pause_state(pause_state, server)
-        jobs.batch().claim()
+        jobs.batch().claim(phase="stopping")
         setup_supervisor_logging()
         sup.shutdown()
         return

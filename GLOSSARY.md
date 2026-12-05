@@ -138,6 +138,10 @@ _Avoid_: Episode
 One long-running process the control panel starts, watches and stops: a batch, a learning run or the stream. It goes on whether or not the panel is open.
 _Avoid_: Task, process (in conversation)
 
+**Launch**:
+A job the control panel has just started, from the moment it starts until the job writes its first status. The panel shows a launch as starting, or as failed if the process ends before that first status.
+_Avoid_: Early status, pending job
+
 **Learning run**:
 One training of a model from a start, played for a set number of hours.
 _Avoid_: Run (alone), training session

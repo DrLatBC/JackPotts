@@ -64,10 +64,11 @@ def test_ended_phase_with_dead_pid_stays(root, phase):
     assert job.status()["phase"] == phase
 
 
+@pytest.mark.parametrize("phase", ["starting", "running"])
 @pytest.mark.parametrize("request_, shown", [("stop", "stopping"), ("pause", "pausing")])
-def test_running_with_a_request_reads_as_its_phase(root, request_, shown):
+def test_a_request_reads_as_its_phase_while_starting_or_running(root, phase, request_, shown):
     job = jobs.batch()
-    job.report({"phase": "running"})
+    job.report({"phase": phase})
     job.ask(request_)
     assert job.status()["phase"] == shown
 
@@ -175,3 +176,79 @@ def test_learning_runs_lists_runs_with_a_status(root):
     jobs.learning_run("a").report({"phase": "stopped"})
     (root / "training" / "empty").mkdir()
     assert [j.name for j in jobs.learning_runs()] == ["a", "b"]
+
+
+class FakeProc:
+    """A launched process the test ends by hand."""
+
+    def __init__(self):
+        self.returncode = None
+
+    def poll(self):
+        return self.returncode
+
+
+def test_a_launch_shows_its_pending_phase_until_the_job_reports(root):
+    job = jobs.learning_run("r1")
+    write_status(job, phase="stopped", pid=dead_pid(), updated=0)
+    launch = jobs.Launch(job, FakeProc())
+    assert launch.shown()["phase"] == "starting"
+    job.report({"phase": "starting"})
+    assert launch.shown()["phase"] == "starting" and launch.shown()["pid"] == os.getpid()
+    job.report({"phase": "running"})
+    assert launch.shown()["phase"] == "running"
+
+
+def test_ending_a_paused_batch_shows_stopping_from_the_launch(root):
+    launch = jobs.Launch(jobs.batch(), FakeProc(), pending="stopping")
+    assert launch.shown()["phase"] == "stopping"
+
+
+def test_a_launch_that_exits_before_reporting_fails_with_its_last_line(root):
+    job = jobs.stream()
+    proc = FakeProc()
+    launch = jobs.Launch(job, proc)
+    job.folder.mkdir(parents=True)
+    job.file("console.log").write_text("Traceback\nModuleNotFoundError: torch\n\n")
+    proc.returncode = 1
+    shown = launch.shown()
+    assert shown["phase"] == "failed" and shown["error"] == "ModuleNotFoundError: torch"
+    assert launch.shown()["error"] == "ModuleNotFoundError: torch"
+
+
+def test_a_silent_exit_fails_with_its_code(root):
+    proc = FakeProc()
+    launch = jobs.Launch(jobs.stream(), proc)
+    proc.returncode = 2
+    shown = launch.shown()
+    assert (shown["phase"], shown["error"]) == ("failed", "Exited with code 2.")
+
+
+def test_a_launch_that_reported_then_exited_shows_the_job(root):
+    job = jobs.batch()
+    proc = FakeProc()
+    launch = jobs.Launch(job, proc)
+    job.report({"phase": "finished"})
+    proc.returncode = 0
+    assert launch.shown()["phase"] == "finished"
+
+
+def test_a_report_after_an_early_failure_takes_over(root):
+    job = jobs.learning_run("r1")
+    proc = FakeProc()
+    launch = jobs.Launch(job, proc)
+    proc.returncode = 1
+    assert launch.shown()["phase"] == "failed"
+    job.report({"phase": "running"})
+    assert launch.shown()["phase"] == "running"
+
+
+def test_once_the_job_has_reported_the_launch_is_the_job(root):
+    job = jobs.learning_run("r1")
+    proc = FakeProc()
+    launch = jobs.Launch(job, proc)
+    job.report({"phase": "stopped"})
+    assert launch.shown()["phase"] == "stopped"
+    job.file("status.json").unlink()
+    proc.returncode = 0
+    assert launch.shown() is None

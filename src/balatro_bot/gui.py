@@ -72,10 +72,10 @@ STATE_COLOURS = {
     "running": GREEN, "starting": BLUE, "restarting": YELLOW,
     "cooldown": RED, "dead": RED, "done": MUTED, "stopped": DIM,
 }
-PHASE_COLOURS = {"running": GREEN, "stopping": YELLOW, "pausing": YELLOW, "paused": GOLD, "starting": BLUE,
-                 "outside": PURPLE, "failed": RED, "idle": BORDER}
-TRAIN_COLOURS = {"idle": DIM, "starting": BLUE, "running": GREEN, "stopping": YELLOW,
-                 "stopped": MUTED, "finished": GOLD, "failed": RED, "outside": PURPLE}
+# A job's phase (``jobs.PHASES``), plus "idle" (no job) and "outside" (one this panel
+# didn't start).
+JOB_COLOURS = {"idle": DIM, "starting": BLUE, "running": GREEN, "stopping": YELLOW, "pausing": YELLOW,
+               "paused": GOLD, "stopped": MUTED, "finished": GOLD, "failed": RED, "outside": PURPLE}
 
 FONT = "Segoe UI"
 FULL_MIN = (1060, 660)  # the full view's smallest size, at 96 dpi
@@ -157,15 +157,15 @@ def save_settings(changes: dict) -> None:
     SETTINGS_FILE.write_text(json.dumps({**load_settings(), **changes}), encoding="utf-8")
 
 
-def launch_batch(settings: dict) -> None:
+def launch_batch(settings: dict) -> subprocess.Popen:
     """Start the supervisor windowless with these settings and remember them for the panel."""
     save_settings(settings)
-    jobs.batch().spawn(supervisor_command(settings))
+    return jobs.batch().spawn(supervisor_command(settings))
 
 
-def resume_paused_batch(finish: bool = False) -> None:
+def resume_paused_batch(finish: bool = False) -> subprocess.Popen:
     """Carry on the paused batch, or with finish, end it (post its finish and run stats)."""
-    jobs.batch().spawn([venv_python("bot"), "-m", "balatro_bot.supervisor", "--finish-paused" if finish else "--resume"])
+    return jobs.batch().spawn([venv_python("bot"), "-m", "balatro_bot.supervisor", "--finish-paused" if finish else "--resume"])
 
 
 def start_saved_batch() -> bool:
@@ -909,7 +909,7 @@ class RunList(tk.Canvas):
             phase = row["phase"]
             r = px(4)
             cy = top + px(17)
-            self.create_oval(px(16) - r, cy - r, px(16) + r, cy + r, fill=TRAIN_COLOURS.get(phase, MUTED),
+            self.create_oval(px(16) - r, cy - r, px(16) + r, cy + r, fill=JOB_COLOURS.get(phase, MUTED),
                              outline="")
             self.create_text(px(28), cy, text=row["run"], anchor="w", fill=TEXT, font=(FONT, 10, "bold"))
             total = row.get("hours total") or 0
@@ -923,7 +923,7 @@ class RunList(tk.Canvas):
                                       fill=BORDER, width=0)
                 done = max(px(2), int(bar_w * min(row.get("hours", 0) / total, 1)))
                 self.create_rectangle(px(28), top + row_h - px(5), px(28) + done, top + row_h - px(3),
-                                      fill=TRAIN_COLOURS.get(phase, MUTED) if phase in learning.TRAIN_ACTIVE else MUTED,
+                                      fill=JOB_COLOURS.get(phase, MUTED) if phase in jobs.LIVE else MUTED,
                                       width=0)
 
 
@@ -976,11 +976,7 @@ class TrainTab(tk.Frame):
         self.pinned = False
         self.phase = "idle"
         self.playing: set[str] = set()
-        # The run this window launched, until its first status shows.
-        self.proc: subprocess.Popen | None = None
-        self.launched_at = 0.0
-        self.launched_run: str | None = None
-        self.early: dict | None = None
+        self.launch: jobs.Launch | None = None
         self._build(load_settings())
 
     def _build(self, s: dict) -> None:
@@ -1172,12 +1168,6 @@ class TrainTab(tk.Frame):
             raise ValueError("GPU runs need .venv-gpu (docs/installation.md).")
         return settings
 
-    def _others_ok(self) -> bool:
-        """Ask before adding a run to a batch or to another run already playing."""
-        if batch_active() and not self.panel._overlap_ok("A bot batch"):
-            return False
-        return not self.playing or self.panel._overlap_ok(f"Learning run {sorted(self.playing)[0]}")
-
     def start(self) -> None:
         if self.selected is not None:
             return
@@ -1186,7 +1176,7 @@ class TrainTab(tk.Frame):
         except ValueError as e:
             messagebox.showerror("JackPotts", str(e), parent=self.panel.root)
             return
-        if not self._others_ok():
+        if not self.panel._others_ok("learning run"):
             return
         save_settings(settings)
         run = settings["train_run"]
@@ -1197,14 +1187,14 @@ class TrainTab(tk.Frame):
         if (name is None or name in self.playing or hours is None or not learning.resumable(name, hours)
                 or self.phase == "outside"):
             return
-        if not self._others_ok():
+        if not self.panel._others_ok("learning run"):
             return
         state = learning.run_state(name)
         cmd = learning.resume_command(state["args"], hours)
         self._launched(jobs.learning_run(name).spawn(cmd, append=True), name)
 
     def _launched(self, proc: subprocess.Popen, run: str) -> None:
-        self.proc, self.launched_at, self.launched_run, self.early = proc, time.time(), run, None
+        self.launch = jobs.Launch(jobs.learning_run(run), proc)
         self.selected, self.pinned = run, True
         self.refresh()
 
@@ -1221,34 +1211,19 @@ class TrainTab(tk.Frame):
 
     def refresh(self) -> None:
         statuses = learning.read_trainings()
-        launched = statuses.get(self.launched_run) if self.launched_run else None
-        fresh = launched is not None and launched.get("updated", 0) >= self.launched_at
-        if self.proc is not None:
-            if fresh:
-                self.proc = None
-            elif self.proc.poll() is not None:
-                # Gone before its first status: torch missing, a bad flag and the like.
-                self.early = {"run": self.launched_run, "phase": "failed", "updated": time.time(),
-                              "error": jobs.learning_run(self.launched_run).console_tail()
-                              or f"Exited with code {self.proc.returncode}."}
-                self.proc = None
-        if self.early is not None:
-            if fresh:
-                self.early = None
-            else:
-                statuses[self.launched_run] = {**(launched or {}), **self.early}
-        if self.proc is not None:
-            statuses[self.launched_run] = {**(launched or {}), "run": self.launched_run, "phase": "starting",
-                                           "updated": time.time()}
+        if self.launch is not None:
+            # Over the run's last status, so a resumed run shows its settings while it loads.
+            run = self.launch.job.name
+            statuses[run] = {**statuses.get(run, {}), "run": run, **self.launch.shown()}
         self.rows = learning.list_runs(statuses)
         by_name = {r["run"]: r for r in self.rows}
-        playing = {r["run"] for r in self.rows if r["phase"] in learning.TRAIN_ACTIVE}
+        playing = {r["run"] for r in self.rows if r["phase"] in jobs.LIVE}
         self._notify(playing, by_name)
         self.playing = playing
 
         if not self.pinned or (self.selected is not None and self.selected not in by_name):
             current = by_name.get(self.selected)
-            if current is None or current["phase"] not in learning.TRAIN_ACTIVE:
+            if current is None or current["phase"] not in jobs.LIVE:
                 self.selected = next(iter(playing), None) if playing else (
                     self.selected if current else (self.rows[0]["run"] if self.rows else None))
         self.row = by_name.get(self.selected) if self.selected is not None else None
@@ -1271,7 +1246,7 @@ class TrainTab(tk.Frame):
     def _fill_head(self) -> None:
         row, phase = self.row, self.phase
         new = self.selected is None
-        active = phase in learning.TRAIN_ACTIVE or phase == "outside"
+        active = phase in jobs.LIVE or phase == "outside"
         # A run this window just launched has no settings to show until its first status.
         if not new and row is not None and (row.get("copy") or phase != "starting"):
             source, save = learning.start_choice(row.get("copy") or "")
@@ -1303,7 +1278,7 @@ class TrainTab(tk.Frame):
         for btn, on in ((self.start_btn, can_start), (self.resume_btn, can_resume),
                         (self.stop_btn, phase == "running")):
             btn.state(["!disabled"] if on else ["disabled"])
-        self.dot.configure(fg=TRAIN_COLOURS.get(phase, MUTED) if not new else GOLD)
+        self.dot.configure(fg=JOB_COLOURS.get(phase, MUTED) if not new else GOLD)
         self.state_text.set("New run" if new else f"{phase.capitalize()}  ·  {row['run']}")
         self.note.set(self._note(name, can_resume))
 
@@ -1400,17 +1375,15 @@ class TrainTab(tk.Frame):
 
     def mini_line(self) -> tuple[str, str]:
         """The compact view's line: (colour, text)."""
-        row = next((r for r in self.rows if r["phase"] in learning.TRAIN_ACTIVE), None)
+        row = next((r for r in self.rows if r["phase"] in jobs.LIVE), None)
         if row is None:
             return DIM, "No learning run playing"
         text = f"{row['run']}   u{row.get('update', 0)}   {row.get('hours', 0):.2f} / {row.get('hours total') or 0:g} h"
         if row.get("eval"):
             text += f"   eval {row['eval']['win rate']:.1%}"
-        return TRAIN_COLOURS.get(row["phase"], MUTED), text
+        return JOB_COLOURS.get(row["phase"], MUTED), text
 
 
-STREAM_COLOURS = {"idle": DIM, "starting": BLUE, "running": GREEN, "stopping": YELLOW,
-                  "stopped": MUTED, "failed": RED}
 OUTCOME_COLOURS = {"won": GREEN, "lost": MUTED, "divergence": RED, "error": RED, "stuck": YELLOW,
                    "not ported": YELLOW, "stopped": DIM}
 
@@ -1608,9 +1581,7 @@ class StreamTab(tk.Frame):
         self.status: dict | None = None
         self.now: dict | None = None
         self.phase = "idle"
-        self.proc: subprocess.Popen | None = None
-        self.launched_at = 0.0
-        self.early: dict | None = None
+        self.launch: jobs.Launch | None = None
         self.was_active = False
         self._build(load_settings())
 
@@ -1731,18 +1702,20 @@ class StreamTab(tk.Frame):
         return settings
 
     def start(self) -> None:
-        if self.phase in ("starting", "running", "stopping"):
+        if self.phase in jobs.LIVE:
             return
         try:
             settings = self._settings()
         except ValueError as e:
             messagebox.showerror("JackPotts", str(e), parent=self.panel.root)
             return
-        if batch_active() and not self.panel._overlap_ok("A bot batch"):
+        if not self.panel._others_ok("stream"):
             return
         save_settings(settings)
-        self.proc = jobs.stream().spawn(learning.stream_command(settings))
-        self.launched_at, self.early = time.time(), None
+        self._launched(jobs.stream().spawn(learning.stream_command(settings)))
+
+    def _launched(self, proc: subprocess.Popen) -> None:
+        self.launch = jobs.Launch(jobs.stream(), proc)
         self.refresh()
 
     def stop(self) -> None:
@@ -1755,29 +1728,13 @@ class StreamTab(tk.Frame):
 
     def refresh(self) -> None:
         status, now = learning.read_stream()
-        fresh = status is not None and status.get("updated", 0) >= self.launched_at
-        if self.proc is not None:
-            if fresh:
-                self.proc = None
-            elif self.proc.poll() is not None:
-                self.early = {"phase": "failed", "error": jobs.stream().console_tail()
-                              or f"Exited with code {self.proc.returncode}."}
-                self.proc = None
-        if self.early is not None:
-            if fresh:
-                self.early = None
-            else:
-                status = self.early
-        if self.proc is not None:
-            phase = "starting"
-        elif status is None:
-            phase = "idle"
-        else:
-            phase = status["phase"]
+        if self.launch is not None:
+            status = self.launch.shown()
+        phase = status["phase"] if status is not None else "idle"
         self.status, self.now, self.phase = status, now if phase != "idle" else None, phase
         self._notify()
 
-        active = phase in ("starting", "running", "stopping")
+        active = phase in jobs.LIVE
         if active and status and status.get("model"):
             source, save = learning.choice_of(status["model"])
             for key, value in (("stream_source", source), ("stream_checkpoint", save),
@@ -1794,7 +1751,7 @@ class StreamTab(tk.Frame):
                 self.source_input.configure(values=sources)
         self.start_btn.state(["disabled"] if active else ["!disabled"])
         self.stop_btn.state(["!disabled"] if phase in ("starting", "running") else ["disabled"])
-        self.dot.configure(fg=STREAM_COLOURS.get(phase, MUTED))
+        self.dot.configure(fg=JOB_COLOURS.get(phase, MUTED))
         self.state_text.set("Stream off" if phase == "idle" else f"Stream {phase}")
         self.note.set(self._note(status or {}, now or {}))
         self._fill_game(now if active or phase in ("stopped", "failed") else None)
@@ -1802,7 +1759,7 @@ class StreamTab(tk.Frame):
     def _notify(self) -> None:
         """Once, when a stream ends on its own with an error. Divergences and stops the
         panel asked for are on the tab, not in notifications."""
-        active = self.phase in ("starting", "running", "stopping")
+        active = self.phase in jobs.LIVE
         if self.was_active and self.phase == "failed":
             self.panel.tray.notify("Stream failed", (self.status or {}).get("error") or "")
         self.was_active = active
@@ -1868,7 +1825,7 @@ class StreamTab(tk.Frame):
         text = f"Stream {self.phase}"
         if game:
             text += f"   ante {game.get('ante', '?')}{' endless' if game.get('won') else ''}   {now.get('wins', 0)} / {now.get('games', 0)} won"
-        return STREAM_COLOURS.get(self.phase, MUTED), text
+        return JOB_COLOURS.get(self.phase, MUTED), text
 
 
 class ControlPanel:
@@ -1876,11 +1833,7 @@ class ControlPanel:
         global _scale
         _scale = root.winfo_fpixels("1i") / 96
         self.root = root
-        self.stop_requested = False
-        self.pause_requested = False
-        self.launched_at = 0.0
-        # What a just-launched supervisor is doing ("starting" or "stopping") until its status shows.
-        self.pending = "starting"
+        self.launch: jobs.Launch | None = None
         self.running = False
         self.paused: dict | None = None
         self.failed: dict | None = None
@@ -2190,31 +2143,25 @@ class ControlPanel:
             raise ValueError("Explore rate must be above 0 and at most 1.")
         return settings
 
-    def _launched(self, pending: str) -> None:
-        self.stop_requested = self.pause_requested = False
-        self.pending = pending
-        self.launched_at = time.time()
+    def _launched(self, proc: subprocess.Popen, pending: str) -> None:
+        self.launch = jobs.Launch(jobs.batch(), proc, pending)
         self.refresh(reschedule=False)
 
     def start(self) -> None:
         """Start a batch, or resume the paused one."""
         if read_status() is not None or ports_in_use():
             return
-        if self.train.playing and not self._overlap_ok("A learning run"):
-            return
-        if self.stream.phase in ("starting", "running", "stopping") and not self._overlap_ok("The stream"):
+        if not self._others_ok("batch"):
             return
         if paused_status(read_status_file()):
-            resume_paused_batch()
-            self._launched("starting")
+            self._launched(resume_paused_batch(), "starting")
             return
         try:
             settings = self._settings()
         except ValueError as e:
             messagebox.showerror("JackPotts", str(e), parent=self.root)
             return
-        launch_batch(settings)
-        self._launched("starting")
+        self._launched(launch_batch(settings), "starting")
 
     def stop(self) -> None:
         """Stop the running batch, or end the paused one."""
@@ -2222,14 +2169,12 @@ class ControlPanel:
             if paused_status(read_status_file()) and messagebox.askyesno(
                     "JackPotts", "End the paused batch? It is marked finished and stats run.",
                     parent=self.root):
-                resume_paused_batch(finish=True)
-                self._launched("stopping")
+                self._launched(resume_paused_batch(finish=True), "stopping")
             return
         if not messagebox.askyesno("JackPotts", "Stop the batch? Games in progress are dropped.",
                                    parent=self.root):
             return
         jobs.batch().ask("stop")
-        self.stop_requested = True
         self.refresh(reschedule=False)
 
     def pause(self) -> None:
@@ -2237,7 +2182,6 @@ class ControlPanel:
         if read_status() is None:
             return
         jobs.batch().ask("pause")
-        self.pause_requested = True
         self.refresh(reschedule=False)
 
     def add_instance(self) -> None:
@@ -2264,6 +2208,18 @@ class ControlPanel:
         slot["explore_rate"] = rate
         self.table.redraw()
 
+    def _others_ok(self, starting: str) -> bool:
+        """Ask before starting a job ("batch", "learning run" or "stream") beside each other
+        one already playing: they share the CPU, so each is slower. False on a no."""
+        others = []
+        if starting != "batch" and batch_active():
+            others.append("A bot batch")
+        if self.train.playing:
+            others.append(f"Learning run {sorted(self.train.playing)[0]}")
+        if starting != "stream" and self.stream.phase in jobs.LIVE:
+            others.append("The stream")
+        return all(self._overlap_ok(other) for other in others)
+
     def _overlap_ok(self, other: str) -> bool:
         return messagebox.askyesno("JackPotts", f"{other} is running; both will be slower. Start anyway?",
                                    parent=self.root)
@@ -2282,37 +2238,27 @@ class ControlPanel:
             self.tray.notify(f"Batch #{self.watched_session} {verb}", batch_summary(final))
         self.watched_session = None
 
-    def _phase(self, status: dict | None, launching: bool, outside: bool) -> str:
-        if status is not None:
-            if status["phase"] == "stopping" or self.stop_requested:
-                return "stopping"
-            if status["phase"] == "pausing" or self.pause_requested:
-                return "pausing"
-            return "starting" if status["phase"] == "starting" else "running"
-        if launching:
-            return self.pending
+    def _phase(self, latest: dict | None, outside: bool) -> str:
+        if latest is not None and latest["phase"] in jobs.LIVE:
+            return latest["phase"]
         if self.paused:
             return "paused"
         return "failed" if self.failed else "outside" if outside else "idle"
 
     def refresh(self, reschedule: bool = True) -> None:
-        status = read_status()
-        # A supervisor that has claimed the batch but not yet written its first snapshot.
-        claimed = status is not None and "slots" not in status
-        if claimed:
-            status = None
-        last = status or read_status_file()
-        # A just-launched supervisor gets a minute to write its first status.
-        launching = claimed or (status is None and time.time() - self.launched_at < 60
-                                and (last or {}).get("updated", 0) < self.launched_at)
-        self.paused = paused_status(last) if status is None and not launching else None
-        self.failed = (last if status is None and not launching and last and last.get("phase") == "failed"
-                       else None)
-        outside = status is None and not launching and not self.paused and ports_in_use()
-        self.running = status is not None or launching or outside or self.paused is not None
-        self._watch_for_finish(status, last)
+        on_file = read_status_file()
+        latest = self.launch.shown() if self.launch is not None else on_file
+        live = latest is not None and latest["phase"] in jobs.LIVE
+        # A supervisor's status has no instances to show until its first snapshot.
+        status = latest if live and "slots" in latest else None
+        # From the file: a resume that dies before its status leaves the batch paused.
+        self.paused = paused_status(on_file) if not live else None
+        self.failed = latest if not live and latest and latest["phase"] == "failed" else None
+        outside = not live and not self.paused and ports_in_use()
+        self.running = live or outside or self.paused is not None
+        self._watch_for_finish(status, latest)
 
-        phase = self._phase(status, launching, outside)
+        phase = self._phase(latest, outside)
 
         can_start = phase in ("idle", "paused") or (phase == "failed" and not outside)
         can_pause = phase in ("running", "starting")
@@ -2321,15 +2267,11 @@ class ControlPanel:
             btn.state(["!disabled"] if on else ["disabled"])
         self.start_btn.configure(text="▶  Resume" if phase == "paused" else "▶  Start")
         slots = status["slots"] if status else []
-        live = [sl for sl in slots if sl["state"] not in ("done", "removed")]
-        can_add = phase == "running" and len(live) < MAX_INSTANCES and len(slots) < PORT_SPAN
+        in_play = [sl for sl in slots if sl["state"] not in ("done", "removed")]
+        can_add = phase == "running" and len(in_play) < MAX_INSTANCES and len(slots) < PORT_SPAN
         for w in (self.add_btn, *self.add_inputs):
             w.state(["!disabled"] if can_add else ["disabled"])
         self._sync_inputs()
-        if not self.running:
-            self.stop_requested = False
-        if status is None:
-            self.pause_requested = False
 
         shown = status or self.paused
         self.table.empty_text = {"starting": "Starting…", "stopping": "Stopping…",
@@ -2344,7 +2286,7 @@ class ControlPanel:
             "stopping": "Stopping: closing games, uploading results and running stats…",
             "pausing": "Pausing: closing games. Counts are kept.",
             "paused": "Paused. Resume carries on with the same counts; Stop ends the batch.",
-            "failed": f"Batch #{(self.failed or {}).get('session')} failed: {(self.failed or {}).get('error')}",
+            "failed": self._failed_line(),
         }.get(phase, "Closing hides the panel to the tray. Batches keep running."))
         self.train.refresh()
         self.stream.refresh()
@@ -2352,6 +2294,11 @@ class ControlPanel:
 
         if reschedule:
             self.root.after(REFRESH_MS, self.refresh)
+
+    def _failed_line(self) -> str:
+        failed = self.failed or {}
+        session = f" #{failed['session']}" if failed.get("session") else ""
+        return f"Batch{session} failed: {failed.get('error')}"
 
     def _fill_stats(self, status: dict | None) -> None:
         self.games_bar.delete("all")
@@ -2386,7 +2333,7 @@ class ControlPanel:
         colours = {
             "train": self.train.mini_line()[0],
             "stream": self.stream.mini_line()[0],
-            "batches": PHASE_COLOURS[batch_phase] if batch_phase != "idle" else DIM,
+            "batches": JOB_COLOURS[batch_phase],
         }
         for key, (_label, dot, _line) in self.tab_widgets.items():
             dot.configure(fg=colours[key])
@@ -2395,11 +2342,11 @@ class ControlPanel:
         if not self.compact:
             return
         if batch_status is not None:
-            batch = (PHASE_COLOURS[batch_phase], f"Batch #{batch_status['session']}   "
+            batch = (JOB_COLOURS[batch_phase], f"Batch #{batch_status['session']}   "
                      f"{batch_status['completed']:,} / {batch_status['total_expected']:,}   "
                      f"{batch_status['wins']} wins")
         else:
-            batch = (PHASE_COLOURS[batch_phase] if batch_phase != "idle" else DIM,
+            batch = (JOB_COLOURS[batch_phase],
                      {"idle": "No batch"}.get(batch_phase, f"Batch {batch_phase}"))
         for (dot, text), (colour, line) in zip(self.mini_lines,
                                                (self.train.mini_line(), self.stream.mini_line(), batch)):

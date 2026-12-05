@@ -9,7 +9,8 @@ through files. Each job has one folder under ``ROOT``:
     commands/     a queue of JSON requests (``Job.send`` / ``Job.take``)
     console.log   the job's printed output when the panel launched it (``Job.spawn``)
 
-Beside them sit the job's own files (``Job.file``). A job's launcher ties its children
+Beside them sit the job's own files (``Job.file``). The panel shows a job it started
+through ``Launch`` until the job's first status. A job's launcher ties its children
 to itself (``tie_children``) and clears its ports first (``kill_port_processes``).
 Standard library and ``config`` only: the learning run and the stream's player import
 this from ``.venv-rl``.
@@ -147,14 +148,14 @@ class Job:
     def status(self) -> dict | None:
         """The job's status as it stands: None with no status file; ``failed`` when it
         says it is live but its process is gone; ``stopping`` / ``pausing`` while it
-        runs with that request waiting."""
+        starts or runs with that request waiting."""
         status = read_json(self.file("status.json"))
         if status is None:
             return None
         phase = status.get("phase")
         if phase in LIVE and not pid_alive(int(status.get("pid") or 0)):
             return {**status, "phase": "failed", "error": status.get("error") or DIED}
-        if phase == "running":
+        if phase in ("starting", "running"):
             for request, shown in (("stop", "stopping"), ("pause", "pausing")):
                 if self.asked(request):
                     return {**status, "phase": shown}
@@ -248,6 +249,36 @@ class Job:
         except OSError:
             return ""
         return next((ln.strip() for ln in reversed(lines) if ln.strip()), "")
+
+
+class Launch:
+    """A job the panel started, as the panel shows it until the job reports.
+
+    A job writes its first status a few seconds after it starts (loading torch, opening
+    the game), and one that dies first (a bad flag, a missing package) never writes one.
+    ``shown`` covers that gap from the process itself."""
+
+    def __init__(self, job: Job, proc: subprocess.Popen, pending: str = "starting") -> None:
+        self.job, self.proc, self.pending = job, proc, pending
+        self.at = time.time()
+        self.early: dict | None = None
+        self.reported = False
+
+    def shown(self) -> dict | None:
+        """The job's status (``Job.status``) once it has written one since the launch.
+        Before that, phase ``pending`` while the process runs; once it has exited,
+        ``failed`` with the last line it printed (or its exit code)."""
+        # Exit first, then status: a job that reports and exits between the two reads
+        # would otherwise show as failed.
+        exited = self.proc.poll() is not None
+        status = self.job.status()
+        if self.reported or (status is not None and status.get("updated", 0) >= self.at):
+            self.reported = True
+            return status
+        if self.early is None and exited:
+            self.early = {"phase": "failed", "error": self.job.console_tail()
+                          or f"Exited with code {self.proc.returncode}."}
+        return {**(self.early or {"phase": self.pending}), "updated": time.time()}
 
 
 # -- processes ----------------------------------------------------------------------

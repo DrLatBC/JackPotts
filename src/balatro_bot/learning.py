@@ -21,7 +21,6 @@ RL_PYTHONW = venv_python("rl", windowless=True)
 # A GPU run needs the ROCm build of torch, which lives in its own environment.
 GPU_PYTHONW = venv_python("gpu", windowless=True)
 RL_DATA = REPO / "rl" / "data"
-TRAIN_ACTIVE = jobs.LIVE
 RUN_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.")
 # A run with no status file whose log changed this recently may still be playing from
 # a terminal on code older than the status file; the panel won't offer to resume it.
@@ -214,7 +213,7 @@ def list_runs(statuses: dict[str, dict], now: float | None = None) -> list[dict]
     """Every run, the ones playing first, then the most recently active."""
     names = set(run_folder.names()) | set(statuses)
     rows = [r for r in (run_overview(n, statuses.get(n), now) for n in names) if r is not None]
-    return sorted(rows, key=lambda r: (r["phase"] not in TRAIN_ACTIVE, -r["updated"]))
+    return sorted(rows, key=lambda r: (r["phase"] not in jobs.LIVE, -r["updated"]))
 
 
 class History:
