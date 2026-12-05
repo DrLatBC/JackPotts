@@ -2,10 +2,10 @@
 
 Played cards score left to right, and a policy only says which cards to play. Once
 the cards are chosen their best order is a calculation, so it is done for the policy:
-the bot's ``balatro_bot.domain.scoring.play_order`` (the kernel scores the orders)
-picks it, and the hand is reordered on the game before the play, the way ``bot.py``
-does it. Jackdaw's environment can only move a card one place at a time, at most ten
-moves in a row, so the reorder is applied to the environment's game directly.
+the bot's round search (``RoundSearch.order``, the kernel scoring the orders under the
+round's settings) picks it, and the hand is reordered on the game before the play, the
+way ``bot.py`` does it. Jackdaw's environment can only move a card one place at a time,
+at most ten moves in a row, so the reorder is applied to the environment's game directly.
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "sim" / "jackdaw_adapter"))
 
-from balatro_bot.context import scoring_hand_levels  # noqa: E402
-from balatro_bot.domain.scoring.play_order import play_plan, sort_play_order  # noqa: E402
+from balatro_bot.context import RoundContext  # noqa: E402
+from balatro_bot.domain.scoring.play_order import play_plan  # noqa: E402
 from balatro_bot.infrastructure.state_adapter import adapt_state  # noqa: E402
 from fork_view import augment  # noqa: E402
 from jackdaw.engine import actions as A  # noqa: E402
@@ -53,16 +53,7 @@ def bot_state(game) -> dict:
 
 def bot_order(game, cards) -> list[int]:
     """The hand positions ``cards`` in the order the bot would play them."""
-    snapshot = adapt_state(bot_state(game))
-    blind, rnd = snapshot.current_blind, snapshot.round
-    blind_name = "" if blind.boss_disabled else blind.name
-    return sort_play_order(
-        list(cards), snapshot.hand_cards, snapshot.jokers, scoring_hand_levels(snapshot),
-        money=snapshot.money, discards_left=rnd.discards_left, hands_left=rnd.hands_left,
-        joker_limit=snapshot.joker_limit, ancient_suit=rnd.ancient_suit, blind_name=blind_name,
-        ox_most_played=rnd.most_played_poker_hand if blind_name == "The Ox" else None,
-        idol_rank=rnd.idol_rank, idol_suit=rnd.idol_suit,
-    )
+    return RoundContext.from_snapshot(adapt_state(bot_state(game))).search.order(list(cards))
 
 
 def put_in_order(game, cards, step=None) -> tuple[int, ...]:
