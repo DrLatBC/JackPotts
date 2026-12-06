@@ -26,7 +26,7 @@ import torch.nn.functional as F
 from jackdaw.env.action_space import NUM_ACTION_TYPES, ActionType
 
 from rl import dataset
-from rl.model import PLAY, Heads, Policy, Prepared, heads, save_model
+from rl.model import PLAY, Heads, Policy, Prepared, heads, load_model, pick_device, save_model
 
 DATA = Path(__file__).resolve().parent / "data"
 HELDOUT = DATA / "heldout_seeds.txt"
@@ -47,11 +47,11 @@ def heldout_seeds(seeds) -> set[str]:
     return {s for s in HELDOUT.read_text().split() if s}
 
 
-def split(ex: dataset.Examples, n_games: int = 0):
+def split(ex: dataset.Examples, n_games: int = 0, held: set[str] | None = None):
     """Example numbers for training (the first ``n_games`` training games, all when 0)
-    and for the held-out games."""
+    and for the held-out games: ``held``, else the bot's held-out seeds."""
     seeds = [str(s) for s in ex["g_seed"]]
-    held = heldout_seeds(seeds)
+    held = heldout_seeds(seeds) if held is None else held
     train_games = sorted((g for g, s in enumerate(seeds) if s not in held),
                          key=lambda g: seed_rank(seeds[g]))
     if n_games:
@@ -62,6 +62,33 @@ def split(ex: dataset.Examples, n_games: int = 0):
     usable = (ex["flags"] & (dataset.CAPPED | dataset.BOSS_ZEROED)) == 0
     game = ex["game"]
     return np.flatnonzero(in_train[game] & usable), np.flatnonzero(in_held[game] & usable), len(train_games)
+
+
+def recorded_heldout(ex: dataset.Examples, n: int = N_HELDOUT) -> set[str]:
+    """Held-out seeds of a recording (``rl.record``): ``n`` of its greedy games, so the
+    stored move is the teacher's likeliest and agreement means agreeing with it."""
+    greedy = [str(s) for s, src in zip(ex["g_seed"], ex["g_source"]) if str(src) == "greedy"]
+    return set(sorted(greedy, key=seed_rank)[:n])
+
+
+def _kl(teacher: torch.Tensor, student: torch.Tensor) -> torch.Tensor:
+    """Per row, KL(teacher || student) over the legal choices (illegal ones score -inf)."""
+    lt, ls = teacher.log_softmax(-1), student.log_softmax(-1)
+    p = lt.exp()
+    return torch.where(p > 0, p * (lt - ls), torch.zeros_like(p)).sum(-1)
+
+
+def distill_loss(out: Heads, teacher: Heads, value_weight: float) -> torch.Tensor:
+    """How far the student's choices are from the teacher's, head by head, along the
+    stored move (both were asked about the same type, item and legal card sets), plus
+    ``value_weight`` times the squared gap between their values."""
+    loss = _kl(teacher.type[0], out.type[0]).mean()
+    if out.item is not None:
+        loss = loss + _kl(teacher.item[1], out.item[1]).mean()
+    if out.sets:
+        total = sum(len(g) for g, *_ in out.sets)
+        loss = loss + sum(_kl(t[1], s[1]).sum() for s, t in zip(out.sets, teacher.sets)) / total
+    return loss + value_weight * F.mse_loss(out.value, teacher.value)
 
 
 def loss_of(out: Heads) -> torch.Tensor:
@@ -92,15 +119,18 @@ class Tally:
 
 @torch.no_grad()
 def measure(model: Policy, prep: Prepared, idx: np.ndarray, prior: np.ndarray,
-            batch: int = 2048) -> Tally:
-    """Agreement with the bot on the examples ``idx``. ``prior`` is how often each
-    action type occurs in training, for the "most common legal type" baseline."""
+            batch: int = 2048, teacher: Policy | None = None) -> Tally:
+    """Agreement with the stored moves (the bot's, or a teacher's) on the examples
+    ``idx``. ``prior`` is how often each action type occurs in training, for the "most
+    common legal type" baseline. With a ``teacher``, also the distillation loss."""
     model.eval()
     tally = Tally()
-    prior_t = torch.from_numpy(prior)
+    prior_t = torch.from_numpy(prior).to(model.device)
     for at in range(0, len(idx), batch):
         b = idx[at:at + batch]
         out = heads(model, prep, b)
+        if teacher is not None:
+            tally.add("teacher_sum", float(distill_loss(out, heads(teacher, prep, b), 0.0)) * len(b))
         logits, label = out.type
         right = logits.argmax(-1) == label
         open_ = out.type_mask.sum(-1) > 1
@@ -128,12 +158,12 @@ def measure(model: Policy, prep: Prepared, idx: np.ndarray, prior: np.ndarray,
             plays = prep.act_type[b[rows]] == PLAY
             if plays.any():
                 r = b[rows[plays]]
-                tally.add("play_open", (open_s.numpy() & plays).sum())
+                tally.add("play_open", (open_s.cpu().numpy() & plays).sum())
                 tally.add("play_best_hand_right",
-                          ((prep.best_bits[r] == prep.act_cards[r]) & open_s.numpy()[plays]).sum())
+                          ((prep.best_bits[r] == prep.act_cards[r]) & open_s.cpu().numpy()[plays]).sum())
         tally.add("whole_right", whole.sum())
         types = prep.act_type[b]
-        whole_np = whole.numpy()
+        whole_np = whole.cpu().numpy()
         for t in np.unique(types):
             tally.add(f"n_{t}", (types == t).sum())
             tally.add(f"whole_{t}", whole_np[types == t].sum())
@@ -151,6 +181,7 @@ def report(tally: Tally) -> dict:
         "cards": tally.rate("cards_right", "cards_open"),
         "plays, cards marked best hand": tally.rate("play_best_hand_right", "play_open"),
         "whole action": tally.rate("whole_right", "examples"),
+        **({"teacher loss": tally.rate("teacher_sum", "examples")} if "teacher_sum" in tally.n else {}),
         "decisions": {k: int(tally.n.get(k, 0)) for k in ("type_open", "item_open", "cards_open")},
         "by action type": {
             ActionType(t).name: {
@@ -168,13 +199,19 @@ def say(line: str) -> None:
 
 
 def train(prep: Prepared, train_idx, held_idx, *, steps: int, batch: int, lr: float,
-          config: dict, seed: int = 0, seconds: float = 0.0, log=say, checkpoint=None):
+          config: dict, seed: int = 0, seconds: float = 0.0, log=say, checkpoint=None,
+          teacher: Policy | None = None, value_weight: float = 0.25,
+          device: torch.device = torch.device("cpu")):
     """Train a new policy; returns it with the held-out measurements taken along the way.
-    ``checkpoint``, when given, is called with the policy and the step at every
-    measurement, so a long run that is cut off leaves its latest state behind."""
+    It learns the stored moves, or with a ``teacher`` the teacher's choices at them
+    (``distill_loss``). ``checkpoint``, when given, is called with the policy and the
+    step at every measurement, so a long run that is cut off leaves its latest state
+    behind."""
     torch.manual_seed(seed)
     rng = np.random.default_rng(seed)
-    model = Policy(**config)
+    model = Policy(**config).to(device)
+    if teacher is not None:
+        teacher = teacher.to(device).eval()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
     warmup = min(200, steps // 10)
 
@@ -197,7 +234,12 @@ def train(prep: Prepared, train_idx, held_idx, *, steps: int, batch: int, lr: fl
         b = np.sort(order[at:at + batch])
         at += batch
         model.train()
-        loss = loss_of(heads(model, prep, b))
+        if teacher is None:
+            loss = loss_of(heads(model, prep, b))
+        else:
+            with torch.no_grad():
+                taught = heads(teacher, prep, b)
+            loss = distill_loss(heads(model, prep, b), taught, value_weight)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -207,11 +249,13 @@ def train(prep: Prepared, train_idx, held_idx, *, steps: int, batch: int, lr: fl
         done = step + 1
         elapsed = time.perf_counter() - started
         if done % 500 == 0 or done == steps or (seconds and elapsed > seconds):
-            r = report(measure(model, prep, probe, prior))
+            r = report(measure(model, prep, probe, prior, teacher=teacher))
             history.append({"step": done, "train loss": running, "held-out loss": r["loss"],
-                            "whole action": r["whole action"]})
+                            "whole action": r["whole action"],
+                            **({"teacher loss": r["teacher loss"]} if teacher else {})})
+            vs = f"  teacher loss {r['teacher loss']:.4f}" if teacher else ""
             log(f"step {done:>6}  {elapsed:6.0f}s  train loss {running:.3f}  held-out loss "
-                f"{r['loss']:.3f}  type {r['action type']:.3f}  item {r['item']:.3f}  "
+                f"{r['loss']:.3f}{vs}  type {r['action type']:.3f}  item {r['item']:.3f}  "
                 f"cards {r['cards']:.3f}  whole {r['whole action']:.3f}")
             if checkpoint is not None:
                 checkpoint(model, done)
@@ -229,19 +273,32 @@ def main() -> int:
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--width", type=int, default=128)
     ap.add_argument("--layers", type=int, default=2)
+    ap.add_argument("--heads", type=int, default=4)
+    ap.add_argument("--teacher", default="",
+                    help="learn this saved policy's choices (a copy's name or a .pt path) on "
+                         "games it recorded (rl.record), instead of copying the stored moves")
+    ap.add_argument("--value-weight", type=float, default=0.25,
+                    help="with --teacher: weight of the gap to the teacher's value")
+    ap.add_argument("--device", default="cpu", help="cpu or gpu (rl.model.pick_device)")
     ap.add_argument("--seconds", type=float, default=0.0, help="stop after this long (timing runs)")
     ap.add_argument("--name", default="", help="save the model as rl/data/models/<name>.pt")
     args = ap.parse_args()
 
     started = time.perf_counter()
     ex = dataset.load_shards(sorted(Path(args.shards).glob("shard_*.npz")))
-    train_idx, held_idx, n_games = split(ex, args.games)
+    teacher = None
+    if args.teacher:
+        from rl.evaluate import model_file
+        teacher, _ = load_model(model_file(args.teacher))
+    train_idx, held_idx, n_games = split(ex, args.games,
+                                         recorded_heldout(ex) if teacher is not None else None)
     prep = Prepared(ex)
     steps = max(1, int(args.epochs * len(train_idx) / args.batch))
     say(f"{ex.n_games} games loaded in {time.perf_counter() - started:.1f}s: {n_games} training "
         f"games ({len(train_idx):,} examples), {len(held_idx):,} held-out examples; "
         f"{steps} steps of {args.batch}")
-    config = {"width": args.width, "layers": args.layers}
+    config = {"width": args.width, "layers": args.layers, "heads": args.heads}
+    device = pick_device(args.device)
     out = DATA / "models"
 
     def checkpoint(model: Policy, step: int) -> None:
@@ -250,15 +307,19 @@ def main() -> int:
 
     model, prior, history = train(prep, train_idx, held_idx, steps=steps, batch=args.batch,
                                   lr=args.lr, config=config, seconds=args.seconds,
-                                  checkpoint=checkpoint)
-    result = report(measure(model, prep, held_idx, prior))
+                                  checkpoint=checkpoint, teacher=teacher,
+                                  value_weight=args.value_weight, device=device)
+    result = report(measure(model, prep, held_idx, prior, teacher=teacher))
+    if teacher is not None:
+        result["teacher"] = args.teacher
     result["training games"] = n_games
     result["training examples"] = int(len(train_idx))
     result["history"] = history
     print(json.dumps({k: v for k, v in result.items() if k != "history"}, indent=2))
     if args.name:
         save_model(out / f"{args.name}.pt", model,
-                   {"training games": n_games, "steps": history[-1]["step"] if history else 0})
+                   {"training games": n_games, "steps": history[-1]["step"] if history else 0,
+                    **({"teacher": args.teacher} if teacher is not None else {})})
         (out / f"{args.name}.json").write_text(json.dumps(result, indent=2))
         print(f"saved {out / (args.name + '.pt')}")
     return 0

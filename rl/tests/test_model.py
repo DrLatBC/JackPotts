@@ -20,7 +20,7 @@ from rl.model import (
     ADDED, Policy, Prepared, act, choose, complete, heads, load_model, load_optimizer,
     save_model, save_optimizer, scored,
 )
-from rl.train import loss_of, measure, report, train
+from rl.train import distill_loss, loss_of, measure, report, train
 
 KEYS = [""] + sorted(load("centers"))
 
@@ -164,6 +164,35 @@ def test_training_lowers_the_loss_and_agreement_is_reported(prep, shard):
     assert 0 <= r["cards"] <= 1 and 0 <= r["item"] <= 1
     assert r["action type"] > r["action type, most common legal type"] - 0.2
     assert set(r["by action type"]) >= {"PlayHand", "BuyCard", "SwapJokersLeft"}
+
+
+def test_a_policy_is_no_distance_from_itself_and_some_from_another(prep, model):
+    idx = np.arange(min(prep.n, 512))
+    with torch.no_grad():
+        same = float(distill_loss(heads(model, prep, idx), heads(model, prep, idx), 1.0))
+        torch.manual_seed(1)
+        other = Policy(width=32, layers=1).eval()
+        apart = float(distill_loss(heads(other, prep, idx), heads(model, prep, idx), 1.0))
+    assert same == pytest.approx(0.0, abs=1e-6)
+    assert apart > 0.01
+
+
+def test_a_student_of_another_shape_moves_toward_its_teacher(prep, model):
+    idx = np.arange(prep.n)
+    config = {"width": 48, "layers": 2, "heads": 2}
+    student, prior, history = train(
+        prep, idx, idx, steps=60, batch=128, lr=2e-3, config=config, teacher=model,
+        log=lambda line: None,
+    )
+    assert student.config["width"] == 48 and student.config["heads"] == 2
+    with torch.no_grad():
+        torch.manual_seed(0)
+        fresh = float(distill_loss(heads(Policy(**config).eval(), prep, idx[:512]),
+                                   heads(model, prep, idx[:512]), 0.0))
+        taught = float(distill_loss(heads(student.eval(), prep, idx[:512]),
+                                    heads(model, prep, idx[:512]), 0.0))
+    assert taught < fresh
+    assert "teacher loss" in report(measure(student, prep, idx, prior, teacher=model))
 
 
 def test_a_policy_plays_games_to_an_end_without_a_refused_action(model, shard):
