@@ -260,6 +260,10 @@ def seal_minded():
     return model
 
 
+def test_the_seal_spectrals_are_the_games():
+    assert branch.SEAL_SPECTRALS == {"c_deja_vu", "c_talisman", "c_trance", "c_medium"}
+
+
 def test_hiding_seals_changes_only_the_hand_and_pack_cards_seals():
     bp = BranchPlay("test", rate=0.0, mains=1)
     main = at_first_hand(bp, "Gold")

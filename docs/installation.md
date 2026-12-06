@@ -72,6 +72,8 @@ py -3.13 -m venv .venv-rl
 
 To rebuild it, delete `.venv-rl` while no learning run or stream is using it and run the same steps. Jackdaw installs from its GitHub release, checked against the pinned hash; PyPI's `jackdaw` is an unrelated package. To move to a newer Jackdaw or PyTorch, change its pin, rebuild, and run the learning-code tests ([Testing](testing.md#learning-code-tests)).
 
+`balatro_bot` is not installed into `.venv-rl` or `.venv-gpu`: `rl` puts its own checkout's `src` on the path, so a worktree runs its own bot code on whichever environment it uses, not the one checkout an editable install would point at.
+
 `python -m rl.text`, which rebuilds `rl/data/text_embeddings.npz` from the game's card text, also needs `transformers`. It is not pinned: install it into `.venv-rl` for that step.
 
 ## GPU learning runs (optional)

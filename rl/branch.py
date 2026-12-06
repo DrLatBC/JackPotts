@@ -42,6 +42,7 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
+from jackdaw.engine.data import load as game_table
 from jackdaw.env.action_space import ActionType
 from jackdaw.env.game_spec import FactoredAction
 
@@ -60,7 +61,10 @@ FORCED: dict[int, tuple[str, float]] = {
 }
 """Per forced move type: the occasion it is tried once in, and the chance it is tried."""
 
-SEAL_SPECTRALS = frozenset({"c_deja_vu", "c_talisman", "c_trance", "c_medium"})
+SEAL_SPECTRALS = frozenset(
+    k for k, c in game_table("centers").items()
+    if c.get("set") == "Spectral" and str((c.get("config") or {}).get("extra")) in game_table("seals"))
+"""The spectral cards that put a seal on a card, from the game's table."""
 SEALED: dict[str, float] = {"hand": 1.0, "pack": 1.0}
 """The chance a seal branch is tried, once per blind's hand and once per pack opened."""
 

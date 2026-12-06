@@ -18,22 +18,24 @@ sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "sim" / "jackdaw_adapter"))
 
 from balatro_bot.context import RoundContext  # noqa: E402
-from balatro_bot.domain.scoring.play_order import play_plan  # noqa: E402
+from balatro_bot.domain.scoring.play_order import play_plan, reorders  # noqa: E402
 from balatro_bot.infrastructure.state_adapter import adapt_state  # noqa: E402
 from fork_view import augment  # noqa: E402
 from jackdaw.engine import actions as A  # noqa: E402
+from jackdaw.engine.data import load as game_table  # noqa: E402
 
 from rl.convert import left_moves  # noqa: E402
 
-# The order changes a play only through Hanging Chad or a card that multiplies mult:
-# Photograph, Triboulet, Ancient Joker, Bloodstone and The Idol on a scored card, a
-# copier that may copy one of them, or a Glass or Polychrome card. Without any of them
-# the game need not be turned into the bot's view.
-ORDER_JOKERS = frozenset({
-    "j_hanging_chad", "j_photograph", "j_triboulet", "j_ancient", "j_bloodstone",
-    "j_idol", "j_blueprint", "j_brainstorm",
-})
-ORDER_CARDS = frozenset({"m_glass"})
+# The jokers, enhancements and editions with which the bot's play order can leave hand
+# order, asked of the bot's own rule (``reorders``) over the game's whole table. Without
+# any of them the game need not be turned into the bot's view.
+_CENTERS = game_table("centers")
+ORDER_JOKERS = frozenset(k for k, c in _CENTERS.items()
+                         if c.get("set") == "Joker" and reorders(joker=k))
+ORDER_CARDS = frozenset(k for k, c in _CENTERS.items()
+                        if c.get("set") == "Enhanced" and reorders(enhancement=k[2:].upper()))
+ORDER_EDITIONS = frozenset(k[2:] for k, c in _CENTERS.items()
+                           if c.get("set") == "Edition" and reorders(edition=k[2:].upper()))
 
 
 def order_can_change(game, cards) -> bool:
@@ -43,7 +45,7 @@ def order_can_change(game, cards) -> bool:
     if any(j.key in ORDER_JOKERS for j in game.jokers):
         return True
     hand = game.hand
-    return any(hand[c].key in ORDER_CARDS or hand[c].edition == "polychrome" for c in cards)
+    return any(hand[c].key in ORDER_CARDS or hand[c].edition in ORDER_EDITIONS for c in cards)
 
 
 def bot_state(game) -> dict:

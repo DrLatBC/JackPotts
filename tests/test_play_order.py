@@ -10,7 +10,7 @@ import pytest
 from balatro_bot.domain.models.card import CardModifier
 from balatro_bot.domain.policy.play_padding import pad_with_junk
 from balatro_bot.domain.scoring.kernel import KernelScorer
-from balatro_bot.domain.scoring.play_order import play_plan, sort_play_order
+from balatro_bot.domain.scoring.play_order import play_plan, reorders, sort_play_order
 from balatro_bot.domain.scoring.search import best_hand
 from tests.conftest import card, joker
 
@@ -99,6 +99,22 @@ def test_hand_order_stays_when_nothing_depends_on_it():
 def test_glass_stays_in_hand_order_when_nothing_adds_mult():
     hand = [glass("A", "S"), card("A", "H"), card("K", "D"), card("K", "C")]
     assert sort_play_order([0, 1, 2, 3], hand, []) == [0, 1, 2, 3]
+
+
+@pytest.mark.parametrize(("joker", "enhancement", "edition", "expected"), [
+    ("j_hanging_chad", None, None, True),
+    ("j_triboulet", None, None, True),
+    ("j_idol", None, None, True),
+    ("j_joker", None, None, False),
+    ("j_blueprint", None, None, False),
+    (None, "GLASS", None, True),
+    (None, "STEEL", None, False),
+    (None, None, "POLYCHROME", True),
+    (None, None, "HOLO", False),
+    (None, None, None, False),
+])
+def test_reorders_answers_for_the_multipliers_the_kernel_orders_around(joker, enhancement, edition, expected):
+    assert reorders(joker, enhancement, edition) is expected
 
 
 @pytest.mark.parametrize(("order", "hand_size", "rearrange", "played"), [

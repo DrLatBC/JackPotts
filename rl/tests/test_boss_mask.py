@@ -3,16 +3,19 @@ model while another play still scores. The Psychic's are in ``test_legal.py``.""
 
 from __future__ import annotations
 
+from itertools import combinations
+
 import numpy as np
 import torch
-from jackdaw.core import Game
+from jackdaw.core import Game, IllegalActionError
 from jackdaw.engine import actions as A
-from jackdaw.env.action_space import ActionType
+from jackdaw.engine.data import load as game_table
+from jackdaw.env.action_space import ActionType, get_action_mask
 
 from rl import dataset
 from rl.dataset import bits_to_cards
 from rl.features import view_of
-from rl.legal import card_sets, selections
+from rl.legal import _AFTER_FIRST_HAND, ZEROING_BOSSES, card_sets, selections
 from rl.model import Policy, Prepared, act, choose
 
 
@@ -96,3 +99,33 @@ def test_shards_from_before_the_mask_zero_nothing(shard):
     ex = dataset.Examples(arrays)
     assert len(ex["zeroed_n"]) == len(ex) and not ex["zeroed_n"].any()
     Prepared(ex)
+
+
+def zeroes_a_play(game: Game) -> bool:
+    """Whether the engine scores some play of the hand 0 because of the boss."""
+    for k in range(1, 6):
+        for cards in combinations(range(len(game.hand)), k):
+            try:
+                if game.preview_play(list(cards)).debuffed:
+                    return True
+            except IllegalActionError:
+                pass
+    return False
+
+
+def test_the_zeroing_bosses_are_the_ones_the_engine_zeroes_plays_for():
+    """Every boss in the game's table, before and after the round's first hand: the
+    mask only asks the engine about the bosses it lists."""
+    before, after = set(), set()
+    for key, blind in game_table("blinds").items():
+        if not blind.get("boss"):
+            continue
+        game = boss_game(key)
+        if zeroes_a_play(game):
+            before.add(key)
+        forced = get_action_mask(game).forced_card
+        game.step(A.PlayHand(card_indices=(0 if forced is None else forced,)))
+        if get_action_mask(game).type_mask[ActionType.PlayHand] and zeroes_a_play(game):
+            after.add(key)
+    assert before == ZEROING_BOSSES - _AFTER_FIRST_HAND
+    assert after == ZEROING_BOSSES

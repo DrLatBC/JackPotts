@@ -14,7 +14,15 @@ from balatro_bot.context import RoundContext
 from balatro_bot.domain.scoring.play_order import play_plan
 from rl import dataset
 from rl.convert import left_moves
-from rl.ordering import bot_order, bot_state, order_can_change, put_in_order
+from rl.ordering import (
+    ORDER_CARDS,
+    ORDER_EDITIONS,
+    ORDER_JOKERS,
+    bot_order,
+    bot_state,
+    order_can_change,
+    put_in_order,
+)
 from rl.playback import apply_pre, make_env
 
 
@@ -108,6 +116,15 @@ def test_the_quick_check_agrees_with_the_full_rule(shard):
                 checked += 1
                 skipped += not order_can_change(game, cards)
     assert checked > 400 and skipped > 0
+
+
+def test_the_order_lists_are_the_ones_the_bot_reorders_for():
+    """The quick check's lists come from the bot's play order. A change here changes which
+    plays the bot's rule orders, so it is a change to what the model plays."""
+    assert ORDER_JOKERS == {"j_hanging_chad", "j_photograph", "j_triboulet", "j_ancient",
+                            "j_bloodstone", "j_idol"}
+    assert ORDER_CARDS == {"m_glass"}
+    assert ORDER_EDITIONS == {"polychrome"}
 
 
 def test_the_quick_check_sees_glass_and_the_order_jokers(shard):
