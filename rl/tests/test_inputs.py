@@ -4,18 +4,25 @@ play scored by the kernel), on real game states."""
 
 from __future__ import annotations
 
+import copy
+
 import numpy as np
 import pytest
+import torch
 from jackdaw.core import Game
 from jackdaw.engine import actions as A
 from jackdaw.env.action_space import ActionType
 
 from rl import dataset
 from rl.features import (
-    BOSS_KEYS, D_CARD_EXTRA, ENHANCEMENTS, EDITIONS, HAND_TYPES, RANKS, SEALS, SUITS, view_of,
+    BOSS_KEYS, COPIED, D_CARD_EXTRA, D_RUN_EXTRA, ENHANCEMENTS, EDITIONS, HAND_TYPES, LIVE_VALUES,
+    RANKS, SEALS, SUITS, TAGS, shop_cards, view_of,
 )
+from rl.scoring import COUNTING, FORMULAS, Reading
 from rl.legal import Subsets, card_sets
-from rl.model import Prepared
+from rl.model import (
+    BEST_PLAY_AT, D_BEST, D_RUN, LIVE_AT, Policy, Prepared, act, best_plays, widen_inputs,
+)
 
 AT_ENH = len(RANKS) * len(SUITS)
 AT_ED = AT_ENH + len(ENHANCEMENTS)
@@ -184,3 +191,228 @@ RED_STEEL = {"seal": "Red", "enhancement": "m_steel"}
 def test_seals_and_held_cards_score_as_in_the_game(fronts, jokers):
     kernel, game = _pair_score(fronts, jokers)
     assert kernel == game
+
+
+def with_small_tag(tag: str) -> Game:
+    """A new run whose Small Blind gives ``tag`` when skipped."""
+    snap = Game.new("b_blue", 1, "INPUTS").to_dict()
+    snap["round_resets"]["blind_tags"]["Small"] = tag
+    return Game.from_dict(snap)
+
+
+def tag_columns(game: Game) -> tuple[list[str], list[str], dict[str, int]]:
+    """The tags the view shows on the Small and Big Blind, and the held ones' counts."""
+    small, big, held = view_of(game).run_extra[:3 * len(TAGS)].reshape(3, -1)
+    return ([TAGS[i] for i in np.flatnonzero(small)], [TAGS[i] for i in np.flatnonzero(big)],
+            {TAGS[i]: int(held[i]) for i in np.flatnonzero(held)})
+
+
+def test_skip_tags_show_while_on_offer_and_held_tags_until_used():
+    game = with_small_tag("tag_juggle")
+    big = game.to_dict()["round_resets"]["blind_tags"]["Big"]
+    assert tag_columns(game) == (["tag_juggle"], [big], {})
+    game.step(A.SkipBlind())
+    assert tag_columns(game) == ([], [big], {"tag_juggle": 1})
+    game.step(A.SelectBlind())
+    assert tag_columns(game) == ([], [], {})  # Juggle Tag is used up as the blind starts
+
+
+def test_a_mega_pack_shows_its_picks_left():
+    game = with_small_tag("tag_charm")
+    at = 3 * len(TAGS)
+    assert view_of(game).run_extra[at] == 0
+    game.step(A.SkipBlind())
+    assert len(game.pack_cards) > 0 and view_of(game).run_extra[at] == 1.0  # two picks
+
+
+def test_the_fool_names_the_card_it_copies():
+    snap = playing().to_dict()
+    snap["game"]["last_tarot_planet"] = "c_mars"
+    game = Game.from_dict(snap)
+    at = 3 * len(TAGS) + 1
+    assert not view_of(game).run_extra[at:].any()  # no Fool held
+    game.debug_add("c_fool")
+    assert np.flatnonzero(view_of(game).run_extra[at:]).tolist() == [COPIED.index("c_mars")]
+
+
+def test_an_orbital_tag_names_the_hand_it_levels_up():
+    game = with_small_tag("tag_orbital")
+    at = 3 * len(TAGS) + 1 + len(COPIED)
+    small = view_of(game).run_extra[at:at + len(HAND_TYPES)]
+    [named] = [HAND_TYPES[i] for i in np.flatnonzero(small)]
+    before = game.hand_levels[named].level
+    game.step(A.SkipBlind())
+    assert game.hand_levels[named].level == before + 3
+    assert not view_of(game).run_extra[at:at + len(HAND_TYPES)].any()
+
+
+def test_temperance_shows_what_it_pays():
+    game = playing()
+    game.debug_add("j_blueprint")
+    game.debug_add("j_joker")
+    game.debug_add("c_temperance")
+    paid = float(np.expm1(view_of(game).cons_live[0, LIVE_VALUES.index("dollars")] * 10))
+    money = game.dollars
+    game.step(A.UseConsumable(0))
+    assert paid > 0 and game.dollars - money == pytest.approx(paid, rel=1e-4)
+
+
+def test_drivers_license_counts_the_enhanced_cards():
+    game = playing()
+    game.debug_add("j_drivers_license")
+    assert live(game)["counter"] == 0
+    hand_of(game, [("H_5", "m_glass"), ("S_5", "m_wild"), ("C_9", None)])
+    assert live(game)["counter"] == pytest.approx(2)
+
+
+def live(game: Game, joker: int = 0) -> dict[str, float]:
+    """A held joker's live values, unscaled."""
+    row = view_of(game).joker_live[joker]
+    scale = {"counter": 10, "xmult": 3}
+    return {k: float(row[i]) * 10 if k == "counter" else float(np.expm1(row[i] * scale.get(k, 10)))
+            for i, k in enumerate(LIVE_VALUES)}
+
+
+def test_loyalty_card_counts_its_hands_down():
+    game = playing()
+    game.debug_add("j_loyalty_card")
+    before = live(game)
+    assert before["xmult"] == pytest.approx(4)
+    game.step(A.PlayHand(card_indices=(0,)))
+    assert game.phase.name == "SELECTING_HAND"
+    after = live(game)
+    assert after["counter"] == pytest.approx(game.jokers[0].ability["loyalty_remaining"])
+    assert after["counter"] != pytest.approx(before["counter"])
+
+
+def test_jokers_show_live_values_the_observation_freezes():
+    game = playing()
+    game.debug_add("j_swashbuckler")
+    alone = live(game)["mult"]
+    game.debug_add("j_blueprint")
+    assert live(game)["mult"] == pytest.approx(alone + game.jokers[1].sell_cost)
+    snap = playing().to_dict()
+    snap["consumeable_usage"]["totals"]["tarot"] = 7
+    game = Game.from_dict(snap)
+    game.debug_add("j_fortune_teller")
+    assert live(game)["mult"] == pytest.approx(7)
+
+
+def test_every_jokers_values_are_the_same_with_and_without_the_scoring_snapshot():
+    for key in sorted(FORMULAS):
+        game = playing()
+        game.debug_add(key)
+        game.debug_add("j_blueprint")
+        game.debug_set(money=23)
+        game.step(A.PlayHand(card_indices=(0,)))
+        short, whole = Reading(game), Reading(game)
+        assert whole.full  # read first, so ``shown`` uses it
+        assert short.shown("jokers") == whole.shown("jokers"), key
+        assert ("full" in short.__dict__) == (key in COUNTING), key
+
+
+def test_a_face_down_joker_shows_no_live_values():
+    game = playing()
+    game.debug_add("j_joker")
+    assert view_of(game).joker_live.any()
+    snap = game.to_dict()
+    snap["areas"]["jokers"][0]["facing"] = "back"
+    assert not view_of(Game.from_dict(snap)).joker_live.any()
+
+
+def test_a_shop_playing_card_shows_its_face_and_seal():
+    bot = {"shop": {"cards": [
+        {"key": "j_joker", "set": "JOKER", "value": {}, "modifier": []},
+        {"key": "S_T", "set": "ENHANCED", "value": {"rank": "T", "suit": "S"},
+         "modifier": {"seal": "RED", "enhancement": "GLASS"}},
+        {"key": "S_T", "set": "ENHANCED", "value": {"rank": None, "suit": None},
+         "modifier": {"enhancement": "STONE"}},
+    ]}}
+    rows = shop_cards(bot, 5)
+    assert not rows[[0, 2, 3, 4]].any()
+    names = RANKS + SUITS + SEALS
+    assert [names[i] for i in np.flatnonzero(rows[1])] == ["10", "Spades", "RED"]
+
+
+def test_the_shop_reads_the_playing_cards_the_game_sells():
+    """Magic Trick's shop: every playing card for sale shows the rank and suit the game gives it."""
+    snap = playing("MAGIC").to_dict()
+    snap["game"].update(playing_card_rate=1000)
+    game = Game.from_dict(snap)
+    game.debug_set(chips=1_000_000)
+    game.step(A.PlayHand(card_indices=(0,)))
+    game.step(A.CashOut())
+    sold = [(i, c) for i, c in enumerate(game.shop_jokers) if c.suit]
+    assert sold
+    rows = view_of(game).shop_card
+    for i, c in sold:
+        assert rows[i, RANKS.index(c.rank)] == 1 and rows[i, len(RANKS) + SUITS.index(c.suit)] == 1
+
+
+def test_the_run_token_and_hand_cards_carry_the_best_play():
+    game = playing()
+    hand_of(game, [("H_5", None), ("S_5", None), ("C_9", None), ("D_2", None), ("H_K", None)])
+    v = view_of(game)
+    shop = playing()
+    shop.debug_set(chips=1_000_000)
+    shop.step(A.PlayHand(card_indices=(0,)))
+    shop.step(A.CashOut())
+    prep = Prepared(dataset.examples_of([view_of(shop), v, view_of(shop), v]))
+    assert not prep.best[0].any() and not prep.best[2].any()  # no play is legal in the shop
+    best, need = v.plays[:, 3].max(), v.plays[0, 5]
+    for row in (prep.best[1], prep.best[3]):
+        assert row[0] == 1 and np.isclose(row[1], np.log1p(best) / 10)
+        assert row[3] == (best >= need) and np.isclose(row[4], (v.plays[:, 3] >= need).mean())
+        assert np.flatnonzero(row[5:]).tolist() == [HAND_TYPES.index("Pair")]
+    hand = prep.tok_start[1] + np.arange(5)
+    assert prep.feat[hand, BEST_PLAY_AT].tolist() == [1, 1, 0, 0, 0]
+    glob = prep.tokens(np.array([1]))["glob"][0].numpy()
+    assert glob.shape == (D_RUN,) and np.array_equal(glob[-D_BEST:], prep.best[1])
+
+
+def test_best_plays_matches_a_plain_count():
+    rng = np.random.default_rng(0)
+    count = rng.integers(0, 6, 300)
+    start = np.concatenate([[0], np.cumsum(count)])
+    plays = np.zeros((start[-1], 6), np.float32)
+    plays[:, 0], plays[:, 3] = rng.integers(1, 13, start[-1]), rng.integers(1, 5, start[-1]) * 100
+    plays[:, 5] = np.repeat(rng.integers(1, 5, 300) * 100, count)
+    bits = rng.integers(1, 256, start[-1])
+    out, cards = best_plays(plays, bits, start)
+    for e in range(300):
+        p, b = plays[start[e]:start[e + 1]], bits[start[e]:start[e + 1]]
+        if not len(p):
+            assert not out[e].any() and cards[e] == 0
+            continue
+        top = min((i for i in range(len(p)) if p[i, 3] == p[:, 3].max()),
+                  key=lambda i: int(b[i]).bit_count())
+        assert cards[e] == b[top] and out[e, 4 + int(p[top, 0])] == 1
+        assert out[e, 3] == (p[top, 3] >= p[0, 5]) and np.isclose(out[e, 4], (p[:, 3] >= p[0, 5]).mean())
+
+
+def test_shards_without_the_later_inputs_read_them_as_zeros(shard):
+    later = ("run_extra", "joker_live", "cons_live", "shop_live", "pack_live", "shop_card")
+    ex = dataset.Examples({k: v for k, v in shard.arrays.items()
+                           if k not in later and k.removesuffix("_n") not in later})
+    for name in later:
+        assert ex[name].shape == shard[name].shape and not ex[name].any()
+    assert shard["run_extra"].any() and shard["joker_live"].any()
+
+
+def test_a_network_saved_without_the_later_inputs_plays_as_it_did(shard):
+    """Its missing columns load with zero weights, so filling them changes no move."""
+    torch.manual_seed(0)
+    model = Policy(width=32, layers=1).eval()
+    saved = model.state_dict()
+    saved["run_in.0.weight"] = saved["run_in.0.weight"][:, :D_RUN - D_BEST - D_RUN_EXTRA].clone()
+    saved["token_in.weight"] = saved["token_in.weight"][:, :LIVE_AT].clone()
+    model.load_state_dict(widen_inputs(saved))
+    seen = Prepared(shard)
+    blind = copy.copy(seen)
+    blind.feat, blind.best = seen.feat.copy(), np.zeros_like(seen.best)
+    blind.feat[:, LIVE_AT:] = 0.0
+    blind.ex = dataset.Examples({**shard.arrays, "run_extra": np.zeros_like(shard["run_extra"])})
+    idx = np.arange(min(seen.n, 400))
+    moves, logp, _ = act(model, seen, idx)
+    same, logp_blind, _ = act(model, blind, idx)
+    assert moves == same and np.allclose(logp, logp_blind, atol=1e-6)

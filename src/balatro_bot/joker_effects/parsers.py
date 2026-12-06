@@ -106,7 +106,8 @@ def current_value(joker: JokerLike, key: str, fallback: float) -> float:
 
 
 def current_counter(joker: JokerLike) -> int | None:
-    """The countdown the joker's description shows (Yorick's discards, Loyalty's hands)."""
+    """The count the joker's description shows (Yorick's discards, Loyalty's hands,
+    Driver's License's enhanced cards)."""
     v = _current(joker).get("counter")
     return int(v) if v is not None else None
 

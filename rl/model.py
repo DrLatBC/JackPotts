@@ -3,7 +3,7 @@
 Every hand card, joker, consumable, shop item and pack card is one token: its
 observation row, plus learned embeddings of which item it is (jokers, consumables,
 shop items, pack cards) or of its rank, suit, enhancement, edition and seal (playing
-cards). One more token carries the 235 run-level numbers. A small transformer reads
+cards). One more token carries the run-level numbers (``D_RUN``). A small transformer reads
 the tokens. Three heads then pick an action the way Jackdaw's factored interface
 takes it:
 
@@ -55,8 +55,11 @@ from rl.features import (
     CONSUMABLE,
     D_CARD_EXTRA,
     D_JOKER_EXTRA,
+    D_LIVE,
     D_PLAY,
     D_ROUND,
+    D_RUN_EXTRA,
+    D_SHOP_CARD,
     ENTITY_LIST,
     ENTITY_SLOT,
     ENTITY_TYPES,
@@ -72,23 +75,34 @@ VALUE_SCALE = 8.0
 """The value head predicts points / VALUE_SCALE, so its targets stay near 0 to 2."""
 BEST_HAND = 13
 """The column of a hand card's row that marks it as part of the best hand."""
-D_RUN = D_GLOBAL + D_ROUND + D_GLOB_EXTRA
-"""The run token's input: the observation's global row, the round columns, then the draw
-pile and this ante's boss (``rl.features.deck_facts``, ``upcoming_boss``)."""
+D_BEST = 5 + len(HAND_TYPES)
+"""What the run token reads of the hand's legal plays (``best_plays``), so the choice between
+playing, discarding and the rest knows what a play scores: whether the kernel scored any, the
+best one's log total and its log over the chips still needed, whether it clears the blind,
+the share of plays that do, and the best one's hand type (one column per ``HAND_TYPES``)."""
+D_RUN = D_GLOBAL + D_ROUND + D_GLOB_EXTRA + D_RUN_EXTRA + D_BEST
+"""The run token's input: the observation's global row, the round columns, the draw pile and
+this ante's boss (``rl.features.deck_facts``, ``upcoming_boss``), the tags, pack picks, The
+Fool's card and Orbital Tags' hands (``run_extras``), then the best plays."""
 PLAY, DISCARD = int(ActionType.PlayHand), int(ActionType.Discard)
 USE, PICK = int(ActionType.UseConsumable), int(ActionType.PickPackCard)
 
 # Where each list's numbers sit in a token's feature vector: its observation row,
 # then three more numbers for consumables and pack cards (needs targets, min and max
 # targets) and for shop items (card, voucher or booster).
-# Every token then ends with what jokers make of a playing card (hand and pack cards) and
-# a joker's target (jokers), each zero elsewhere: columns added after the first saves,
-# so they sit last and a saved network takes them with zero weights.
+# Every token then ends with what jokers make of a playing card (hand and pack cards), a
+# joker's target (held jokers), a joker's or Temperance's live values, a shop playing
+# card's face and whether a hand card is in the best play, each zero elsewhere: columns
+# added after the first saves, so they sit last, in the order they were added, and a
+# saved network takes them with zero weights.
 _WIDTHS = (D_PLAYING_CARD, D_JOKER, D_CONSUMABLE + 3, D_SHOP + 3, D_PLAYING_CARD + 3)
 _AT = np.concatenate([[0], np.cumsum(_WIDTHS)])
 CARD_EXTRA_AT = int(_AT[-1])
 JOKER_EXTRA_AT = CARD_EXTRA_AT + D_CARD_EXTRA
-D_TOKEN = JOKER_EXTRA_AT + D_JOKER_EXTRA
+LIVE_AT = JOKER_EXTRA_AT + D_JOKER_EXTRA
+SHOP_CARD_AT = LIVE_AT + D_LIVE
+BEST_PLAY_AT = SHOP_CARD_AT + D_SHOP_CARD
+D_TOKEN = BEST_PLAY_AT + 1
 D_PLAY_IN = 7
 """Per play the card head reads (``play_inputs``): log chips, log mult, log total, log of
 total over the chips still needed, whether it clears the blind, scoring cards / 5, and
@@ -112,6 +126,37 @@ def _bits(flags: np.ndarray, example: np.ndarray, within: np.ndarray, n: int) ->
     return np.bincount(example, weights=weights, minlength=n).astype(np.int64)
 
 
+def best_plays(plays: np.ndarray, bits: np.ndarray, start: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per example, the ``D_BEST`` columns and the best play's cards as bits (0 without
+    plays). ``plays`` and ``bits`` are the examples' legal plays end to end, example ``e``'s
+    from ``start[e]`` to ``start[e + 1]``. Of plays with the same total, the one with the
+    fewest cards is the best."""
+    n = len(start) - 1
+    out, cards = np.zeros((n, D_BEST), np.float32), np.zeros(n, np.int64)
+    count = np.diff(start)
+    scored = np.flatnonzero(count)
+    for at in range(0, len(scored), 20_000):  # a whole recording's plays are over 100 million rows
+        ex = scored[at:at + 20_000]
+        lo, hi = start[ex[0]], start[ex[-1] + 1]
+        first, per = start[ex] - lo, count[ex]
+        total, selected = plays[lo:hi, 3], bits[lo:hi]
+        need = plays[start[ex], 5]
+        best = np.maximum.reduceat(total, first)
+        size = np.where(total == np.repeat(best, per), np.bitwise_count(selected), 99)
+        fewest = np.flatnonzero(size == np.repeat(np.minimum.reduceat(size, first), per))
+        pick = fewest[np.searchsorted(fewest, first)]
+        out[ex, 0] = 1.0
+        out[ex, 1] = np.log1p(best) / 10
+        out[ex, 2] = np.clip(np.log1p(best) - np.log1p(need), -5, 5) / 5
+        out[ex, 3] = best >= need
+        out[ex, 4] = np.add.reduceat((total >= np.repeat(need, per)).astype(np.float32), first) / per
+        hand = plays[lo:hi, 0][pick].astype(np.int64)
+        known = hand > 0
+        out[ex[known], 4 + hand[known]] = 1.0
+        cards[ex] = selected[pick]
+    return out, cards
+
+
 class Prepared:
     """Examples laid out for batching: one row per token, and per example where its
     tokens and masks start."""
@@ -130,6 +175,8 @@ class Prepared:
         # Per token: list (1-5), item id, rank, suit, enhancement, edition, seal.
         self.cats = np.zeros((total + 1, 7), np.int16)
         splits = a["splits"].astype(np.int64)
+        self.plays, self.play_bits, self.plays_at = a["plays"], a["play_bits"], ex.start["plays"]
+        self.best, best_cards = best_plays(self.plays, self.play_bits, self.plays_at)
         for li, name in enumerate(_LISTS):
             rows = a[name]
             cnt = counts[:, li]
@@ -151,8 +198,11 @@ class Prepared:
             if li in (HAND, PACK):
                 self.feat[at, CARD_EXTRA_AT:JOKER_EXTRA_AT] = a["hand_extra" if li == HAND else "pack_card_extra"]
             elif li == JOKER:
-                self.feat[at, JOKER_EXTRA_AT:D_TOKEN] = a["joker_extra"]
+                self.feat[at, JOKER_EXTRA_AT:LIVE_AT] = a["joker_extra"]
+            if li in (JOKER, CONSUMABLE, SHOP, PACK):
+                self.feat[at, LIVE_AT:SHOP_CARD_AT] = a[name + "_live"]
             if li == HAND:
+                self.feat[at, BEST_PLAY_AT] = (best_cards[example] >> within) & 1
                 self.card_bits = _bits(a["card_mask"], example, within, n)
                 self.plain_bits = _bits(rows[:, HAND_EDITION] == 0, example, within, n)
                 self.best_bits = _bits(rows[:, BEST_HAND] > 0.5, example, within, n)
@@ -163,6 +213,7 @@ class Prepared:
                 s = splits[example]
                 part = (within >= s[:, 0]).astype(np.int64) + (within >= s[:, 0] + s[:, 1])
                 self.feat[at, lo + D_SHOP + part] = 1.0
+                self.feat[at, SHOP_CARD_AT:BEST_PLAY_AT] = a["shop_card"]
             elif li == PACK:
                 extra = a["pack_extra"]
                 self.cats[at, 1] = extra[:, 0]
@@ -182,7 +233,6 @@ class Prepared:
         self.act_cards = a["act_cards"].astype(np.int64)
         self.forced = a["forced"].astype(np.int64)
         self.zeroed, self.zeroed_at = a["zeroed"].astype(np.int64), ex.start["zeroed"]
-        self.plays, self.play_bits, self.plays_at = a["plays"], a["play_bits"], ex.start["plays"]
 
     # -- per batch ---------------------------------------------------------------
 
@@ -205,7 +255,8 @@ class Prepared:
         at = np.where(real, self.tok_start[idx][:, None] + pos, len(self.feat) - 1)
         out = {
             "glob": np.concatenate([self.ex["glob"][idx], self.ex["round"][idx],
-                                    self.ex["glob_extra"][idx]], 1),
+                                    self.ex["glob_extra"][idx], self.ex["run_extra"][idx],
+                                    self.best[idx]], 1),
             "feat": self.feat[at],
             "cats": self.cats[at].astype(np.int64),
             "pad": ~real,

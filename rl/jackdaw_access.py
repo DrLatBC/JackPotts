@@ -107,6 +107,25 @@ def played_this_round(game) -> dict[str, float]:
     return {name: h.get("played_this_round", 0) for name, h in hands.items()}
 
 
+def pack_picks(game) -> float:
+    """How many more cards may be taken from the opened pack; 0 when none is open."""
+    pack = _get(game, "_view", "Game._view")("pack")
+    return float(pack["choices_remaining"]) if pack else 0.0
+
+
+def last_copied(game) -> str | None:
+    """The Tarot or Planet card The Fool would copy now. Reads the whole snapshot, the only
+    place Jackdaw shows it."""
+    return snapshot(game)["game"]["last_tarot_planet"]
+
+
+def orbital_hands(game) -> dict[str, str]:
+    """The poker hand an Orbital Tag from this ante's ``"Small"`` and ``"Big"`` blind levels
+    up. Reads the whole snapshot, as ``last_copied``."""
+    snap = snapshot(game)
+    return snap["game"]["orbital_choices"].get(str(int(snap["round_resets"]["ante"])), {})
+
+
 def ends_on_win(env: BalatroEnvironment) -> bool:
     return _get(env, "_end_on_win", "BalatroEnvironment._end_on_win")
 

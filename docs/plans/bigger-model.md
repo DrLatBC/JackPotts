@@ -1,6 +1,6 @@
 # A bigger model, taught by u98
 
-Status: steps 1 and 2 done, step 3's win check passed (2026-12-06; results under step 3). Tyler approved the plan with its recommendations: 160 x 3, 10,000 games with a quarter sampled, and a 128 x 2 control. Still to measure in step 3: the last-hand top-play share and the input weight sizes. Step 4, PPO from the 160 x 3, waits for Tyler's go.
+Status: steps 1 and 2 done, step 3 measured and passed (2026-12-06; results under step 3). Tyler approved the plan with its recommendations: 160 x 3, 10,000 games with a quarter sampled, and a 128 x 2 control. Step 4's first run, `big160`, was stopped by Tyler at update 13 to train with more inputs (step 5).
 
 ## Problem
 
@@ -13,7 +13,7 @@ The model is width 128 x 2 layers, 609,561 weights. Training from cardsense's st
 | `hand_embed` (each play's hand type) | 0.0047 |
 | `text_in` (card text) | 0.0020 |
 
-They started at zero and every update may move the policy only 0.005 (`--target-change`), so 59 updates moved them very little. On the last hand u98 still passes over the best play: forcing the top play there turned 13 of 491 seeds from loss to win and none the other way.
+They started at zero and every update may move the policy only 0.005 (`--target-change`), so cardsense's 98 updates moved them very little. On the last hand u98 still passes over the best play: forcing the top play there turned 13 of 491 seeds from loss to win and none the other way.
 
 Masking each mistake was ruled out (Tyler). Instead: a fresh network about twice the size learns to copy u98 with no cap on how far each weight moves, so the new inputs get their full weight from the start, then trains on in PPO from there.
 
@@ -98,11 +98,65 @@ Both models play the same 5,000 check seeds, greedy, in the bot's play order, co
 
 Both pass. The bigger size shows no measurable gain in wins yet. The saves are `rl/data/models/u98-160x3.pt` and `u98-128x2.pt`.
 
-Play speed, one CPU process, same 200 seeds, with the Jackdaw fork: u98 1,209 steps/s, 160 x 3 1,053. Not measured with 8 workers.
+Mean weight size of the inputs:
+
+| Weights | u98 | 160 x 3 | 128 x 2 control |
+|---|---|---|---|
+| `token_in` | 0.134 | 0.151 | 0.155 |
+| `play_in` | 0.0077 | 0.187 | 0.202 |
+| `hand_embed` | 0.0047 | 0.226 | 0.253 |
+| `text_in` | 0.0020 | 0.086 | 0.093 |
+
+The last hand of a round, greedy on check seeds 1 to 1,000, by the kernel's expected score:
+
+| | u98 | 160 x 3 | 128 x 2 control |
+|---|---|---|---|
+| Last hands | 1,066 | 1,063 | 1,109 |
+| Played the top play | 66.5% | 67.6% | 69.4% |
+| Passed over a play that reaches the target for one that doesn't | 47 | 47 | 45 |
+
+So the students weigh the new inputs but copied u98's last-hand mistakes with the rest. Fixing those is PPO's job.
+
+Play speed with the Jackdaw fork: one CPU process, same 200 seeds, u98 1,209 steps/s and 160 x 3 1,053; 8 workers, 1,000 sampled games each, u98 5,105 decisions/s and 160 x 3 4,319.
 
 ### 4. PPO from the new model
 
-The new model's save goes to `rl/data/models/<name>.pt`, and a Train tab run starts from it like any copy: branches, GPU, the usual options. Its drift penalty and "vs u0" line then measure against the distilled copy. This step waits for Tyler.
+The new model's save goes to `rl/data/models/<name>.pt`, and a Train tab run starts from it like any copy. Its drift penalty and "vs u0" line then measure against the distilled copy. This step waits for Tyler.
+
+Planned run, `big160`: cardsense's settings with only the start changed, so the two runs compare.
+
+| Setting | Value |
+|---|---|
+| Start | `u98-160x3` |
+| Method | same seed, 4 plays of each, 2,048 games per step |
+| Change, beta | 0.005, 0.1 |
+| Points | win bonus 0, endless 1, overkill 0.2 weighted by ante |
+| Deck, stake | Blue, White |
+| Play, learning | 4 CPU workers (Tyler uses the PC while it runs), GPU |
+| Hours | 10, an evaluation of 1,000 games every half hour, final check on 5,000 seeds |
+
+Same seed, not branches: cardsense and the six runs before it used it and each ended above its start on the 5,000 check seeds (+3.6, +2.4, +0.7, +1.1, +0.8, +0.2, then cardsense's +2.7, each ± about 0.65).
+
+Expected: about 260 s of play per update (4 workers play the 160 x 3 at 2,577 decisions/s, 500 sampled games, PC in use) and 100 to 130 s of learning (not measured), so 90 to 100 updates in 10 hours. Cardsense did 98 with 8 workers before the Jackdaw fork.
+
+How to read the final check, against the run's own start (± about 0.65):
+
+- +2 or more: the bigger model is still climbing. Extend it.
+- Between: extend once, then decide.
+- Under +0.7: no clear gain. Run the same 10 hours from `u98-128x2` to tell whether size is the limit or training is.
+
+`big160` ran 1.5 hours. Its update 13 (kept as `rl/data/models/big160-u13.pt`) won 72.88% of the 5,000 check seeds: +1.16 ± 0.62 against `u98-160x3`, +1.58 ± 0.64 against u98.
+
+### 5. A student with the inputs the model lacked
+
+An audit of what the model sees found that it picked the kind of move (play, discard, use...) without its plays' scores, and lacked skip and held tags, jokers' live numbers, shop playing cards' faces, pack picks and The Fool's card. On 300 greedy games of `u98-160x3`, on a round's last hand with discards left and a play expected to beat the blind, it discarded 181 times and played 94. How those rounds ended was not tracked, and the overkill points reward holding out for a bigger hand.
+
+The inputs are in `rl/features.py` (`run_extras`, `live_values`, `shop_cards`) and `rl/model.py` (`best_plays`). Then, as steps 1 to 4 with `big160-u13` as the teacher:
+
+1. Record 10,000 of its games, a quarter sampled.
+2. Teach a fresh 160 x 3 its choices.
+3. Check it on the 5,000 seeds against the teacher.
+4. The 10-hour run from it, with `big160`'s settings.
 
 ## Open questions
 

@@ -20,8 +20,8 @@ from jackdaw.env.observation import D_CONSUMABLE, D_GLOBAL, D_JOKER, D_PLAYING_C
 
 from rl.jackdaw_access import engine_version
 from rl.features import (
-    D_CARD_EXTRA, D_CONS_EXTRA, D_DECK, D_JOKER_EXTRA, D_PACK_EXTRA, D_PLAY, D_ROUND, D_UPCOMING,
-    ENTITY_SLOT, ENTITY_TYPES, View,
+    D_CARD_EXTRA, D_CONS_EXTRA, D_DECK, D_JOKER_EXTRA, D_LIVE, D_PACK_EXTRA, D_PLAY, D_ROUND,
+    D_RUN_EXTRA, D_SHOP_CARD, D_UPCOMING, ENTITY_SLOT, ENTITY_TYPES, View,
 )
 
 D_GLOB_EXTRA = D_DECK + D_UPCOMING
@@ -64,12 +64,18 @@ RAGGED: dict[str, tuple[int, type]] = {
     "joker_extra": (D_JOKER_EXTRA, np.float32),
     "plays": (D_PLAY, np.float32),
     "play_bits": (0, np.int64),
+    "joker_live": (D_LIVE, np.float32),
+    "cons_live": (D_LIVE, np.float32),
+    "shop_live": (D_LIVE, np.float32),
+    "pack_live": (D_LIVE, np.float32),
+    "shop_card": (D_SHOP_CARD, np.float32),
 }
 # Ragged fields added after shards were first written, each with the list it runs
 # parallel to (None: its own length, empty in an old shard).
 LATER: dict[str, str | None] = {
     "hand_extra": "hand", "pack_card_extra": "pack", "joker_extra": "joker",
     "plays": None, "play_bits": None,
+    "joker_live": "joker", "cons_live": "cons", "shop_live": "shop", "pack_live": "pack", "shop_card": "shop",
 }
 
 
@@ -89,7 +95,7 @@ class ShardWriter:
 
     def __init__(self) -> None:
         self._fixed: dict[str, list] = {k: [] for k in (
-            "glob", "round", "glob_extra", "splits", "type_mask", "min_sel", "max_sel", "forced", "act_type",
+            "glob", "round", "glob_extra", "run_extra", "splits", "type_mask", "min_sel", "max_sel", "forced", "act_type",
             "act_entity", "act_cards", "exec_cards", "flags", "game", "emask_len",
         )}
         self._rag: dict[str, list] = {k: [] for k in RAGGED}
@@ -130,6 +136,8 @@ class ShardWriter:
         f["round"].append(view.round_extra.copy())
         f["glob_extra"].append(np.zeros(D_GLOB_EXTRA, np.float32) if view.glob_extra is None
                                else view.glob_extra.copy())
+        f["run_extra"].append(np.zeros(D_RUN_EXTRA, np.float32) if view.run_extra is None
+                              else view.run_extra.copy())
         f["splits"].append(view.splits)
         f["type_mask"].append(mask.type_mask.copy())
         f["min_sel"].append(mask.min_card_select)
@@ -163,6 +171,11 @@ class ShardWriter:
             "joker_extra": _or_zeros(view.joker_extra, len(obs.jokers), D_JOKER_EXTRA),
             "plays": _or_zeros(view.plays, 0, D_PLAY),
             "play_bits": np.zeros(0, np.int64) if view.play_bits is None else view.play_bits,
+            "joker_live": _or_zeros(view.joker_live, len(obs.jokers), D_LIVE),
+            "cons_live": _or_zeros(view.cons_live, len(obs.consumables), D_LIVE),
+            "shop_live": _or_zeros(view.shop_live, len(obs.shop_cards), D_LIVE),
+            "pack_live": _or_zeros(view.pack_live, len(obs.pack_cards), D_LIVE),
+            "shop_card": _or_zeros(view.shop_card, len(obs.shop_cards), D_SHOP_CARD),
         }
         for name, arr in rows.items():
             self._rag[name].append(np.array(arr, copy=True))
@@ -188,6 +201,7 @@ class ShardWriter:
         out["glob"] = np.asarray(f["glob"], np.float32).reshape(n, D_GLOBAL)
         out["round"] = np.asarray(f["round"], np.float32).reshape(n, D_ROUND)
         out["glob_extra"] = np.asarray(f["glob_extra"], np.float32).reshape(n, D_GLOB_EXTRA)
+        out["run_extra"] = np.asarray(f["run_extra"], np.float32).reshape(n, D_RUN_EXTRA)
         out["splits"] = np.asarray(f["splits"], np.int16).reshape(n, 3)
         out["type_mask"] = np.asarray(f["type_mask"], np.bool_).reshape(n, NUM_ACTION_TYPES)
         for name, dtype in (("min_sel", np.int8), ("max_sel", np.int8), ("forced", np.int8),
@@ -242,6 +256,8 @@ class Examples:
         n = len(self.arrays["act_type"])
         if "glob_extra" not in self.arrays:
             self.arrays["glob_extra"] = np.zeros((n, D_GLOB_EXTRA), np.float32)
+        if "run_extra" not in self.arrays:
+            self.arrays["run_extra"] = np.zeros((n, D_RUN_EXTRA), np.float32)
         for name, along in LATER.items():  # older shards read these as zeros
             if name in self.arrays:
                 continue

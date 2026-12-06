@@ -237,7 +237,7 @@ def test_adapt_state_gives_jokers_their_live_values(forked):
         "j_steel_joker": {"xmult": pytest.approx(1.2)},     # 1 + 0.2 per Steel card
         "j_cloud_9": {"dollars": 5.0},                       # $1 per 9
         "j_stone": {"chips": 25.0},                          # 25 per Stone card
-        "j_drivers_license": {"xmult": 3.0},
+        "j_drivers_license": {"xmult": 3.0, "counter": 3.0},
         "j_loyalty_card": {"xmult": 4.0, "counter": 5.0},
         "j_todo_list": {},
         "j_jolly": {"mult": 8.0},

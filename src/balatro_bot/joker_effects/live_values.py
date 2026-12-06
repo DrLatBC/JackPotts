@@ -9,7 +9,7 @@ writes it onto a gamestate dict), so the bot reads numbers instead of descriptio
 vanilla card.lua (Steamodded leaves these lines unchanged).
 
 ``current`` keys: ``chips``, ``mult``, ``xmult``, ``dollars`` (what the joker
-contributes when it fires) and ``counter`` (a countdown the description shows).
+contributes when it fires) and ``counter`` (a count or countdown the description shows).
 """
 
 from __future__ import annotations
@@ -132,6 +132,13 @@ def _loyalty(ab: dict, state: dict, counters: dict) -> Values:
     return out
 
 
+def _drivers_license(ab: dict, state: dict, counters: dict) -> Values:
+    out: Values = {"xmult": _num(ab, "extra", 1.0)}  # card.lua:913
+    if isinstance(ab.get("driver_tally"), (int, float)):
+        out["counter"] = float(ab["driver_tally"])  # enhanced cards owned; it fires at 16
+    return out
+
+
 FORMULAS: dict[str, Formula] = {
     # running mult stored in ability.mult
     "j_joker": _stored_mult,            # card.lua:733
@@ -183,7 +190,7 @@ FORMULAS: dict[str, Formula] = {
     "j_triboulet": _from("extra", "xmult", 1.0),       # card.lua:917
     "j_idol": _from("extra", "xmult", 1.0),            # card.lua:840
     "j_ancient": _from("extra", "xmult", 1.0),         # card.lua:891
-    "j_drivers_license": _from("extra", "xmult", 1.0), # card.lua:913
+    "j_drivers_license": _drivers_license,
     "j_fibonacci": _from("extra", "mult"),             # card.lua:786
     "j_even_steven": _from("extra", "mult"),           # card.lua:791
     "j_onyx_agate": _from("extra", "mult"),            # card.lua:834

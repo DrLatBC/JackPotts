@@ -23,7 +23,7 @@ from jackdaw.env.action_space import (
 from jackdaw.env.game_interface import GameState
 from jackdaw.env.observation import NUM_CENTER_KEYS, Observation, center_key_id
 
-from rl.jackdaw_access import env_view, played_this_round
+from rl.jackdaw_access import env_view, last_copied, orbital_hands, pack_picks, played_this_round
 
 LEGALITY = "vanilla"
 MAX_FREE_MOVES = DEFAULT_MAX_FREE_MOVES
@@ -71,6 +71,25 @@ D_PLAY = 6
 """Per legal play: hand type (``HAND_TYPES`` index + 1), chips, mult and total as the
 scoring kernel predicts them (chance effects at their expected value), the number of
 scoring cards, and the chips the blind still needs."""
+
+TAGS: tuple[str, ...] = tuple(sorted(load("tags")))
+_TAG_AT = {k: i for i, k in enumerate(TAGS)}
+_TAG_BY_NAME = {v["name"]: k for k, v in load("tags").items()}
+COPIED: tuple[str, ...] = tuple(sorted(k for k, v in load("centers").items()
+                                       if v.get("set") in ("Tarot", "Planet")))
+D_RUN_EXTRA = 3 * len(TAGS) + 1 + len(COPIED) + 2 * len(HAND_TYPES)
+"""Per decision: the tag skipping the Small Blind gives, then the Big Blind's (one column per
+``TAGS``, while that blind is still to be played or skipped), how many of each tag is held,
+the picks left in an opened pack / 2, the card The Fool would copy (one column per
+``COPIED``, while a Fool is held or on offer), and at blind select the poker hand the Small
+and then the Big Blind's Orbital Tag would level up (one column per ``HAND_TYPES``)."""
+LIVE_VALUES: tuple[str, ...] = ("chips", "mult", "xmult", "dollars", "counter")
+D_LIVE = len(LIVE_VALUES)
+"""Per joker or Temperance, held, in the shop or in a pack: the numbers its description shows
+now (``rl.scoring.Reading.shown``), scaled by ``live_values``."""
+D_SHOP_CARD = len(RANKS) + len(SUITS) + len(SEALS)
+"""Per shop item that is a playing card: its rank, suit and seal (zeros for a Stone Card's
+rank and suit). Its enhancement is its item id, its edition is in the shop row."""
 
 # Action types that point at one item, with the list they index.
 ENTITY_TYPES: tuple[int, ...] = (
@@ -135,6 +154,18 @@ class View:
     """(n_plays, D_PLAY): every legal play the kernel scores, when a play is legal."""
     play_bits: np.ndarray | None = None
     """(n_plays,): each of ``plays``' cards as bits."""
+    run_extra: np.ndarray | None = None
+    """(D_RUN_EXTRA,): tags, picks left in a pack, The Fool's card and Orbital Tags' hands."""
+    joker_live: np.ndarray | None = None
+    """(n_jokers, D_LIVE): each held joker's numbers now."""
+    cons_live: np.ndarray | None = None
+    """(n_consumables, D_LIVE): the same for Temperance (0 for other consumables)."""
+    shop_live: np.ndarray | None = None
+    """(n_shop, D_LIVE): the same for the shop's jokers and Temperance (0 for other items)."""
+    pack_live: np.ndarray | None = None
+    """(n_pack, D_LIVE): the same for an opened pack's jokers and Temperance."""
+    shop_card: np.ndarray | None = None
+    """(n_shop, D_SHOP_CARD): the shop's playing cards (0 for other items)."""
 
 
 def view_of(game, free: bool = True) -> View:
@@ -179,7 +210,74 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
                 zeroed_plays(game, mask), hand_extra=hand, pack_card_extra=pack,
                 joker_extra=joker_extras(jokers, aims),
                 glob_extra=np.concatenate([deck_facts(bot), upcoming_boss(bot)]),
-                plays=plays, play_bits=bits)
+                plays=plays, play_bits=bits, run_extra=run_extras(game, bot),
+                joker_live=live_values(reading, "jokers", obs.jokers.shape[0]),
+                cons_live=live_values(reading, "consumables", n_cons),
+                shop_live=live_values(reading, "shop", obs.shop_cards.shape[0]),
+                pack_live=live_values(reading, "pack", n_pack),
+                shop_card=shop_cards(bot, obs.shop_cards.shape[0]))
+
+
+def _area(bot: dict, name: str) -> list[dict]:
+    return (bot.get(name) or {}).get("cards") or []
+
+
+def run_extras(game, bot: dict) -> np.ndarray:
+    """The ``D_RUN_EXTRA`` columns."""
+    out = np.zeros(D_RUN_EXTRA, np.float32)
+    n = len(TAGS)
+    orbital = []
+    for k, name in enumerate(("small", "big")):
+        blind = (bot.get("blinds") or {}).get(name) or {}
+        tag = _TAG_BY_NAME.get(blind.get("tag_name"))
+        if tag is not None and blind.get("status") in ("SELECT", "UPCOMING"):
+            out[k * n + _TAG_AT[tag]] = 1.0
+            if tag == "tag_orbital" and bot.get("state") == "BLIND_SELECT":
+                orbital.append((k, name.capitalize()))
+    if orbital:
+        hands = orbital_hands(game)
+        for k, slot in orbital:
+            at = 3 * n + 1 + len(COPIED) + k * len(HAND_TYPES)
+            out[at + HAND_TYPES.index(hands[slot])] = 1.0
+    for tag in game.tags:
+        out[2 * n + _TAG_AT[tag]] += 1.0
+    if _area(bot, "pack"):
+        out[3 * n] = pack_picks(game) / 2.0
+    if any(c.get("key") == "c_fool" for name in ("consumables", "shop", "pack") for c in _area(bot, name)):
+        copied = last_copied(game)
+        if copied in COPIED:
+            out[3 * n + 1 + COPIED.index(copied)] = 1.0
+    return out
+
+
+def live_values(reading, area: str, n: int) -> np.ndarray:
+    """``D_LIVE`` columns for the ``n`` rows of an observation's list, whose first rows are the
+    bot view's ``area``: what each face-up joker and Temperance shows, the logs of its amounts and its
+    counter / 10; zeros for anything else."""
+    out = np.zeros((n, D_LIVE), np.float32)
+    for i, now in enumerate(reading.shown(area)):
+        for name, value in now.items():
+            v = max(float(value), 0.0)
+            out[i, LIVE_VALUES.index(name)] = (
+                v / 10.0 if name == "counter" else np.log1p(v) / (3.0 if name == "xmult" else 10.0))
+    return out
+
+
+def shop_cards(bot: dict, n: int) -> np.ndarray:
+    """``D_SHOP_CARD`` columns for the shop's ``n`` rows, whose first rows are its cards."""
+    out = np.zeros((n, D_SHOP_CARD), np.float32)
+    for i, c in enumerate(_area(bot, "shop")):
+        if c.get("set") not in ("DEFAULT", "ENHANCED"):
+            continue
+        value = c.get("value") or {}
+        mod = c.get("modifier") if isinstance(c.get("modifier"), dict) else {}
+        rank, suit = _BOT_RANK.get(value.get("rank")), _BOT_SUIT.get(value.get("suit"))
+        if rank is not None and suit is not None and mod.get("enhancement") != "STONE":
+            out[i, RANKS.index(rank)] = 1.0
+            out[i, len(RANKS) + SUITS.index(suit)] = 1.0
+        if mod.get("seal") in SEALS:
+            out[i, len(RANKS) + len(SUITS) + SEALS.index(mod["seal"])] = 1.0
+    return out
 
 
 @cache

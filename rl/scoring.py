@@ -18,7 +18,15 @@ from balatro_bot.domain.models.snapshot import Snapshot  # noqa: E402
 from balatro_bot.domain.policy.round_search import RoundSearch  # noqa: E402
 from balatro_bot.domain.scoring.kernel import HAND_NAMES  # noqa: E402,F401  (the hand ids of play rows)
 from balatro_bot.infrastructure.state_adapter import adapt_state  # noqa: E402
-from fork_view import augment  # noqa: E402
+from balatro_bot.joker_effects.live_values import FORMULAS, current_values  # noqa: E402
+from fork_view import CENTERS, augment, fork_ability  # noqa: E402
+
+COUNTING = frozenset({"j_steel_joker", "j_stone", "j_cloud_9", "j_drivers_license", "j_throwback",
+                      "j_fortune_teller", "j_erosion", "j_satellite"})
+"""The jokers whose numbers count something outside themselves that only the scoring snapshot
+holds: the whole deck's cards, blinds skipped, Tarots or Planets used."""
+TEMPERANCE_CAP = CENTERS["c_temperance"]["config"]["extra"]
+NO_SNAPSHOT = {"areas": {}, "game": {}}
 
 
 class Reading:
@@ -33,12 +41,20 @@ class Reading:
     @cached_property
     def bot(self) -> dict:
         """The bot's view of the game, its draw pile counted instead of listed
-        (``jackdaw_access.compact_view``); reading ``state`` adds balatrobot's fork's fields."""
+        (``jackdaw_access.compact_view``); reading ``full`` adds balatrobot's fork's fields."""
         return compact_view(self.game)
 
     @cached_property
     def jokers(self) -> tuple:
         return cards(self.game, "jokers")
+
+    @cached_property
+    def shop(self) -> tuple:
+        return cards(self.game, "shop_jokers")
+
+    @cached_property
+    def pack(self) -> tuple:
+        return cards(self.game, "pack_cards")
 
     @cached_property
     def hand(self) -> tuple:
@@ -50,14 +66,43 @@ class Reading:
         return scoring_snapshot(self.game)
 
     @cached_property
+    def full(self) -> dict:
+        """``bot`` with balatrobot's fork's fields, which a joker's live values need."""
+        return augment(self.bot, self.snap)
+
+    @cached_property
     def state(self) -> Snapshot:
         """The game as the bot's code reads it, without the draw pile's cards."""
-        return adapt_state(augment(self.bot, self.snap))
+        return adapt_state(self.full)
 
     @cached_property
     def search(self) -> RoundSearch:
         """The round search with the game's rules for this round in force."""
         return RoundSearch.from_snapshot(self.state)
+
+    def shown(self, area: str) -> list[dict]:
+        """Per card of the bot view's ``area``, what its description shows now: a joker's
+        ``live_values.current_values``, the ``dollars`` Temperance would pay; empty for a
+        face-down joker and anything else."""
+        out = self._jokers_shown(area)
+        for now, c in zip(out, (self.bot.get(area) or {}).get("cards") or []):
+            if c.get("key") == "c_temperance":
+                now["dollars"] = min(sum(j.sell_cost for j in self.jokers), TEMPERANCE_CAP)
+        return out
+
+    def _jokers_shown(self, area: str) -> list[dict]:
+        """``shown`` for the jokers of ``area``, empty for other cards. Only ``COUNTING`` jokers need the scoring snapshot, so
+        without one the numbers come from the jokers' own abilities."""
+        listed = (self.bot.get(area) or {}).get("cards") or []
+        # An empty ``state`` is a list in balatrobot's JSON.
+        up = [c.get("key") in FORMULAS and not dict(c.get("state") or {}).get("hidden") for c in listed]
+        if not any(up):
+            return [{} for _ in listed]
+        if "full" in self.__dict__ or any(u and c["key"] in COUNTING for u, c in zip(up, listed)):
+            return [current_values(c, self.full) if u else {} for u, c in zip(up, self.full[area]["cards"])]
+        return [current_values({"key": v.key, "value": {"ability": fork_ability(
+                    {"center": v.key, "ability": v.ability}, NO_SNAPSHOT)}}, self.bot) if u else {}
+                for u, v in zip(up, getattr(self, area))]
 
 
 def enumerate_plays(reading: Reading) -> tuple[list[tuple], int]:
