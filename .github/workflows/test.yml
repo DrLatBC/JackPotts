@@ -20,3 +20,21 @@ jobs:
       - name: Build the scoring kernel
         run: pip install ./kernel/py
       - run: pytest -v
+
+  rl:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: rl/requirements*.txt
+      # rl.parallel starts its workers on .venv-rl's interpreter, so the suite needs that
+      # environment at the repo root, set up as docs/installation.md does.
+      - run: python -m venv .venv-rl
+      - run: .venv-rl\Scripts\python.exe -m pip install -r rl\requirements-cpu.txt
+      - name: Build the scoring kernel
+        run: .venv-rl\Scripts\python.exe -m pip install ./kernel/py
+      - run: .\scripts\test_rl.ps1

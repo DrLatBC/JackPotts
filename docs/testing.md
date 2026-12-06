@@ -14,10 +14,11 @@ These cover scoring and the kernel, joker effects, state adaptation, strategy, r
 
 ## Learning-code tests
 
-`rl/tests` needs `.venv-rl` (torch and Jackdaw), so CI doesn't run it. Run it from the repo root:
+`rl/tests` runs on `.venv-rl` ([Installation](installation.md#learning-environment)) and takes about 8 minutes. One command runs it from anywhere in the repo; extra arguments go to pytest:
 
 ```powershell
-.venv-rl\Scripts\python.exe -m pytest rl\tests -q
+scripts\test_rl.ps1
+scripts\test_rl.ps1 -k legal -x
 ```
 
-`test_stream.py` skips unless the `b187` model is in `rl/data`, and `test_device.py` skips where no GPU runs.
+CI runs it too, in its own job: it builds `.venv-rl` from `rl/requirements-cpu.txt`, installs the kernel and runs the same script. `test_stream.py` skips unless the `b187` model is in `rl/data`, `test_device.py` skips where no GPU runs, and the tests that need a winning model in `rl/data` skip without it, so CI skips all three.

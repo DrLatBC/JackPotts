@@ -63,7 +63,16 @@ Each build carries a hash of the sources under `kernel/` (`jackpotts_kernel.SOUR
 
 ## Learning environment
 
-The learning code runs from its own environment, `.venv-rl`; the [README](../README.md#how-the-model-learns) has its setup.
+The learning code in `rl/` runs from its own environment, `.venv-rl`: Python 3.13, PyTorch for the CPU and the Jackdaw simulator, at the versions pinned in `rl/requirements-cpu.txt` (which takes everything but PyTorch from `rl/requirements.txt`). Create it from the repo root, then build the scoring kernel into it as [Build the scoring kernel](#build-the-scoring-kernel) shows:
+
+```powershell
+py -3.13 -m venv .venv-rl
+.venv-rl\Scripts\python.exe -m pip install -r rl\requirements-cpu.txt
+```
+
+To rebuild it, delete `.venv-rl` while no learning run or stream is using it and run the same steps. Jackdaw installs from its GitHub release, checked against the pinned hash; PyPI's `jackdaw` is an unrelated package. To move to a newer Jackdaw or PyTorch, change its pin, rebuild, and run the learning-code tests ([Testing](testing.md#learning-code-tests)).
+
+`python -m rl.text`, which rebuilds `rl/data/text_embeddings.npz` from the game's card text, also needs `transformers`. It is not pinned: install it into `.venv-rl` for that step.
 
 ## GPU learning runs (optional)
 
@@ -72,9 +81,11 @@ A learning run with DEVICE GPU (`rl.ppo train --device gpu`) plays and learns on
 ```powershell
 py -3.13 -m venv .venv-gpu
 .venv-gpu\Scripts\python.exe -m pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ "torch[device-gfx1030]"
-.venv-gpu\Scripts\python.exe -m pip install pytest sim\wheels\jackdaw-0.2.6-cp312-abi3-win_amd64.whl .\kernel\py
+.venv-gpu\Scripts\python.exe -m pip install -r rl\requirements.txt .\kernel\py
 .venv-gpu\Scripts\python.exe -m pytest rl\tests\test_device.py -q
 ```
+
+PyTorch is the one package `.venv-gpu` doesn't pin: AMD's nightly index doesn't keep old builds. The build in use is `torch==2.15.0+rocm10.4.0a20261204` with `amd-torch-device-gfx1030`; if a newer nightly misbehaves, `test_device.py` is the check.
 
 `rl.model.pick_device` takes the first GPU that runs a kernel: a Ryzen's built-in graphics is listed too, and fails on a build made for another chip. `rl/tests/test_device.py` checks that the GPU plays, scores and learns as the CPU does; it skips where no GPU runs.
 

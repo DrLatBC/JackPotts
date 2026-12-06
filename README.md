@@ -56,15 +56,7 @@ Then open the control panel. [Installation](docs/installation.md) covers the bal
 
 ## How the model learns
 
-Code in `rl/`, run from a separate environment (Python 3.13, the Jackdaw wheel in `sim/wheels/`, PyTorch for the CPU):
-
-```powershell
-py -3.13 -m venv .venv-rl
-.venv-rl\Scripts\python.exe -m pip install sim\wheels\jackdaw-0.2.6-cp312-abi3-win_amd64.whl httpx pytest
-.venv-rl\Scripts\python.exe -m pip install torch --index-url https://download.pytorch.org/whl/cpu
-```
-
-It also needs the scoring kernel, which orders the model's plays; [docs/installation.md](docs/installation.md#build-the-scoring-kernel) has the build.
+Code in `rl/`, run from a separate environment, `.venv-rl` (Python 3.13, PyTorch for the CPU, the Jackdaw simulator and the scoring kernel, which orders the model's plays). [docs/installation.md](docs/installation.md#learning-environment) sets it up from the pinned `rl/requirements-cpu.txt`.
 
 1. **Copy the bot.** `rl.convert` turns the bot's simulator replays into examples, and `rl.train` fits a small transformer to choose what the bot chose: the action type, the item it points at, and the set of hand cards.
 2. **Learn by playing.** `rl.ppo train` lets the copy play Jackdaw and keeps what works. A run scores a game by the bosses it beats plus a bonus for the win, and learns in one of two ways:

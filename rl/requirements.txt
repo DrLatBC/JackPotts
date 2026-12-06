@@ -1,0 +1,25 @@
+# What the learning code in rl/ needs besides PyTorch, pinned to the versions .venv-rl runs.
+# PyTorch comes from requirements-cpu.txt (.venv-rl, CI) or AMD's ROCm index (.venv-gpu);
+# docs/installation.md has both setups. The scoring kernel is built from kernel/py.
+
+# Jackdaw's own release: the PyPI project named "jackdaw" is an unrelated package.
+jackdaw @ https://github.com/TylerFlar/jackdaw-balatro/releases/download/v0.2.6/jackdaw-0.2.6-cp312-abi3-win_amd64.whl#sha256=5cd46cd726c5806ee3ed1f6d6165f724c7537d1f93d288ca3f50aec91a17f17f
+numpy==2.5.4
+gymnasium==1.4.0
+cloudpickle==3.1.2
+Farama-Notifications==0.0.6
+typing_extensions==4.16.0
+
+httpx==0.28.1
+anyio==4.15.1
+certifi==2026.10.23
+h11==0.16.0
+httpcore==1.0.9
+idna==3.20
+
+pytest==9.2.0
+colorama==0.4.6
+iniconfig==2.3.1
+packaging==26.3
+pluggy==1.7.0
+Pygments==2.21.0
