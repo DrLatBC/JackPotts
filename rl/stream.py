@@ -34,10 +34,10 @@ from jackdaw.core import IllegalActionError, NotPortedError, random_seed
 from jackdaw.engine import actions as A
 from jackdaw.engine.data import load as game_table
 from jackdaw.env.action_space import FREE_ACTION_TYPES, ActionType, factored_to_engine_action
-from jackdaw.env.balatro_env import _rust_view
 
 from rl import dataset, legal
 from rl.features import CONSUMABLE, ENTITY_LIST, HAND, JOKER, MAX_FREE_MOVES, PACK, SHOP, View, view_from
+from rl.jackdaw_access import env_view
 from rl.model import Prepared, load_model, weigh
 from rl.ordering import put_in_order
 from rl.table import final_ante
@@ -55,7 +55,7 @@ RECENT = 10
 
 
 def view(game, free: bool) -> View:
-    return view_from(game, *_rust_view(game._g.env_view(LEGALITY, free)))
+    return view_from(game, *env_view(game, LEGALITY, free))
 
 
 def describe(action) -> str:

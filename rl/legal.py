@@ -26,6 +26,7 @@ from jackdaw.env.game_spec import FactoredAction
 from jackdaw.env.observation import center_key_id
 
 from rl.features import HAND_EDITION, View, item_ids
+from rl.jackdaw_access import played_this_round
 
 MAX_SELECT = 5
 PLAY, DISCARD = int(ActionType.PlayHand), int(ActionType.Discard)
@@ -222,12 +223,11 @@ def zeroed_plays(game, mask: ActionMask) -> tuple[int, ...]:
     disabled boss or a joker that changes hand types is accounted for."""
     if not mask.type_mask[ActionType.PlayHand]:
         return ()
-    blind = game._view("blind")
-    key = blind.get("key") if blind else None
-    if key not in ZEROING_BOSSES or blind.get("disabled"):
+    blind = game.blind
+    key = blind.key if blind else None
+    if key not in ZEROING_BOSSES or blind.disabled:
         return ()
-    if key in _AFTER_FIRST_HAND and not any(
-            h.get("played_this_round", 0) for h in game._view("hands").values()):
+    if key in _AFTER_FIRST_HAND and not any(played_this_round(game).values()):
         return ()
     subsets = Subsets.of(len(mask.card_mask))
     need = 0 if mask.forced_card is None else 1 << mask.forced_card

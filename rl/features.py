@@ -9,7 +9,6 @@ game, so training and play see the same numbers.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,9 +19,10 @@ from jackdaw.env.action_space import (
     ActionMask,
     ActionType,
 )
-from jackdaw.env.balatro_env import _rust_view
 from jackdaw.env.game_interface import GameState
 from jackdaw.env.observation import NUM_CENTER_KEYS, Observation, center_key_id
+
+from rl.jackdaw_access import env_view, played_this_round, snapshot
 
 LEGALITY = "vanilla"
 MAX_FREE_MOVES = DEFAULT_MAX_FREE_MOVES
@@ -139,7 +139,7 @@ class View:
 def view_of(game, free: bool = True) -> View:
     """The decision point a run is at. ``free`` is whether reordering moves are still
     offered (the environment stops offering them after ``MAX_FREE_MOVES`` in a row)."""
-    return view_from(game, *_rust_view(game._g.env_view(LEGALITY, free)))
+    return view_from(game, *env_view(game, LEGALITY, free))
 
 
 def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits) -> View:
@@ -177,16 +177,6 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
 
 
 TARGET_JOKERS = frozenset({"j_idol", "j_mail", "j_ancient", "j_castle"})
-
-
-def snapshot(game) -> dict:
-    """``game.to_dict()`` without its second pass over the whole tree: Jackdaw writes the
-    rare non-finite number as ``{"$f": ...}``."""
-    return json.loads(game._g.snapshot(), object_hook=_special_float)
-
-
-def _special_float(d: dict):
-    return float(d["$f"]) if len(d) == 1 and "$f" in d else d
 
 
 def round_targets(snap: dict | None) -> dict:
@@ -321,13 +311,13 @@ def round_facts(game) -> np.ndarray:
     """The ``D_ROUND`` columns for the blind being played. Hands' this-round counts
     stay set through the shop, so they are read only while a blind is in play."""
     out = np.zeros(D_ROUND, np.float32)
-    blind = game._view("blind")
-    if not blind or not blind.get("key"):
+    blind = game.blind
+    if blind is None or not blind.key:
         return out
-    if blind.get("boss") and not blind.get("disabled") and blind["key"] in _BOSS_AT:
-        out[_BOSS_AT[blind["key"]]] = 1.0
-    for hand, level in game._view("hands").items():
-        if level.get("played_this_round", 0) > 0 and hand in _HAND_AT:
+    if blind.boss and not blind.disabled and blind.key in _BOSS_AT:
+        out[_BOSS_AT[blind.key]] = 1.0
+    for hand, played in played_this_round(game).items():
+        if played > 0 and hand in _HAND_AT:
             out[_HAND_AT[hand]] = 1.0
     return out
 

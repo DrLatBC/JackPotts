@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from jackdaw.core.game import Game
 from jackdaw.engine import actions as A
 from jackdaw.env.action_space import ActionType
 from jackdaw.env.game_spec import FactoredAction
@@ -60,7 +59,7 @@ def test_the_bot_sees_its_usual_state(shard):
 
 def _score(game, order) -> float:
     """What the hand cards score played left to right in ``order``, on a copy."""
-    trial = Game(game._g.clone())
+    trial = game.clone()
     rearrange, played = play_plan(list(order), len(trial.hand))
     for at in left_moves(rearrange) if rearrange else []:
         trial.step(A.SwapHandLeft(at))

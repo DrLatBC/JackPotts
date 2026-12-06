@@ -14,6 +14,7 @@ from jackdaw.env.action_space import ActionType
 from jackdaw.env.game_spec import FactoredAction
 
 from rl import dataset, table
+from rl.jackdaw_access import ends_on_win
 from rl.model import Policy, Prepared, choose
 from rl.table import Reward, Table, final_ante
 
@@ -198,6 +199,6 @@ def test_a_table_from_a_game_plays_on_from_it(model):
 
 
 def test_endless_tables_play_won_runs_on():
-    assert Table.start("RLE-000001")._env._end_on_win
+    assert ends_on_win(Table.start("RLE-000001")._env)
     t = Table.start("RLE-000001", endless=True)
-    assert not t._env._end_on_win and not t.copy()._env._end_on_win
+    assert not ends_on_win(t._env) and not ends_on_win(t.copy()._env)

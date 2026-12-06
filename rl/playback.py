@@ -25,10 +25,10 @@ from pathlib import Path
 import numpy as np
 
 from jackdaw.engine import actions as A
-from jackdaw.env.balatro_env import BalatroEnvironment, _rust_view
+from jackdaw.env.balatro_env import BalatroEnvironment
 from jackdaw.env.game_interface import DirectAdapter
 
-from rl import dataset
+from rl import dataset, jackdaw_access
 from rl.dataset import Examples
 from rl.features import ENTITY_TYPES, View, view_from
 
@@ -46,35 +46,17 @@ def make_env(deck: str, stake: int, *, on_refusal: str = "raise", **kw) -> Balat
 def copy_env(env: BalatroEnvironment) -> tuple[BalatroEnvironment, dict]:
     """An independent environment at the same point of the same run, and its step info.
     Same state and the same random draws to come: played the same way, both end alike.
-
-    Built from the environment's private fields (Jackdaw 0.2.6), which have no public
-    copy; ``rl/tests/test_branch.py`` pins that a copy replays identically."""
-    new = BalatroEnvironment(
-        env._adapter_factory, back_keys=env._back_keys, stakes=env._stakes,
-        max_steps=env._max_steps, end_on_win=env._end_on_win,
-        max_free_moves=env.max_free_moves, on_refusal=env.on_refusal,
-    )
-    new._step_count, new._free_moves = env._step_count, env._free_moves
-    new.episode_length, new.episode_won, new.episode_ante = (
-        env.episode_length, env.episode_won, env.episode_ante)
-    return new, _hold(new, env._adapter.game.clone())
+    Jackdaw has no public copy (``rl.jackdaw_access``); ``rl/tests/test_branch.py`` pins
+    that a copy replays identically."""
+    return jackdaw_access.copy_env(env)
 
 
 def env_from_game(game, deck: str, stake: int, **kw) -> tuple[BalatroEnvironment, dict]:
     """An environment ``make_env(deck, stake, **kw)`` would give, playing on from ``game``
-    (which it takes over) as a new episode, and its step info. Built from the same private
-    fields as ``copy_env``."""
+    (which it takes over) as a new episode, and its step info."""
     env = make_env(deck, stake, **kw)
     env.episode_won, env.episode_ante = bool(game.won), int(game.ante)
-    return env, _hold(env, game)
-
-
-def _hold(env: BalatroEnvironment, game) -> dict:
-    env._adapter._game = game
-    obs, mask, state, splits = _rust_view(game._g.env_view(env._legality(), env._free_moves_allowed()))
-    env._state = state
-    return {"game": game, "state": state, "shop_splits": splits, "observation": obs,
-            "action_mask": mask}
+    return env, jackdaw_access.attach(env, game)
 
 
 def no_legal_action(info: dict) -> bool:
