@@ -9,7 +9,6 @@ end to end with a count per example.
 
 from __future__ import annotations
 
-import importlib.metadata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from jackdaw.env.action_space import ACTION_VERSION, NUM_ACTION_TYPES
 from jackdaw.env.game_spec import FactoredAction
 from jackdaw.env.observation import D_CONSUMABLE, D_GLOBAL, D_JOKER, D_PLAYING_CARD, D_SHOP
 
+from rl.jackdaw_access import engine_version
 from rl.features import (
     D_CARD_EXTRA, D_CONS_EXTRA, D_DECK, D_JOKER_EXTRA, D_PACK_EXTRA, D_PLAY, D_ROUND, D_UPCOMING,
     ENTITY_SLOT, ENTITY_TYPES, View,
@@ -180,7 +180,7 @@ class ShardWriter:
         """Everything collected so far, as a shard's arrays."""
         out: dict[str, np.ndarray] = {
             "format": np.int64(FORMAT),
-            "jackdaw": np.str_(importlib.metadata.version("jackdaw")),
+            "jackdaw": np.str_(engine_version()),
             "action_version": np.int64(ACTION_VERSION),
         }
         f = self._fixed

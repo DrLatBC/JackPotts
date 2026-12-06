@@ -38,6 +38,22 @@ class HandCandidate:
         return f"HandCandidate({self.hand_name}, total={self.total}, cards={labels})"
 
 
+def _scorer(
+    hand_levels, max_select, min_select, jokers, money, discards_left, hands_left, joker_limit,
+    required_hand, required_card_indices, ancient_suit, excluded_hands, deck_count, blind_name,
+    ox_most_played, idol_rank, idol_suit, hand_affinity,
+) -> tuple[KernelScorer, tuple]:
+    """The kernel scorer for a round's settings, and the search's limits on the plays."""
+    scorer = KernelScorer(
+        hand_levels, jokers, money=money, discards_left=discards_left, hands_left=hands_left,
+        joker_limit=joker_limit, ancient_suit=ancient_suit, deck_count=deck_count,
+        blind_name=blind_name, ox_most_played=ox_most_played,
+        idol_rank=idol_rank, idol_suit=idol_suit,
+    )
+    return scorer, (max_select, min_select, required_hand, required_card_indices, excluded_hands,
+                    hand_affinity)
+
+
 def _plays(
     best_only: bool,
     hand_cards: list[dict],
@@ -61,13 +77,11 @@ def _plays(
     hand_affinity: dict[str, float] | None,
 ) -> list[HandCandidate]:
     """Every allowed play best first, or just the best, from the compiled kernel."""
-    scorer = KernelScorer(
-        hand_levels, jokers, money=money, discards_left=discards_left, hands_left=hands_left,
-        joker_limit=joker_limit, ancient_suit=ancient_suit, deck_count=deck_count,
-        blind_name=blind_name, ox_most_played=ox_most_played,
-        idol_rank=idol_rank, idol_suit=idol_suit,
+    scorer, limits = _scorer(
+        hand_levels, max_select, min_select, jokers, money, discards_left, hands_left,
+        joker_limit, required_hand, required_card_indices, ancient_suit, excluded_hands,
+        deck_count, blind_name, ox_most_played, idol_rank, idol_suit, hand_affinity,
     )
-    limits = (max_select, min_select, required_hand, required_card_indices, excluded_hands, hand_affinity)
     if best_only:
         best = scorer.best(hand_cards, *limits)
         found = [] if best is None else [best]
@@ -148,3 +162,35 @@ def best_hand(
     )
     return found[0] if found else None
 
+
+
+def play_rows(
+    hand_cards: list[dict],
+    hand_levels: dict[str, dict] | None = None,
+    max_select: int = 5,
+    min_select: int = 1,
+    jokers: list[dict] | None = None,
+    money: int = 0,
+    discards_left: int = 0,
+    hands_left: int = 1,
+    joker_limit: int = 5,
+    required_hand: str | None = None,
+    required_card_indices: set[int] | None = None,
+    ancient_suit: str | None = None,
+    excluded_hands: set[str] | None = None,
+    deck_count: int = 0,
+    blind_name: str = "",
+    ox_most_played: str | None = None,
+    idol_rank: str | None = None,
+    idol_suit: str | None = None,
+    hand_affinity: dict[str, float] | None = None,
+) -> list[tuple]:
+    """``enumerate_hands``' plays as the kernel returns them, without a ``HandCandidate``
+    each: (hand id in ``kernel.HAND_NAMES``, played cards as bits, scoring card indices,
+    chips, mult, total)."""
+    scorer, limits = _scorer(
+        hand_levels, max_select, min_select, jokers, money, discards_left, hands_left,
+        joker_limit, required_hand, required_card_indices, ancient_suit, excluded_hands,
+        deck_count, blind_name, ox_most_played, idol_rank, idol_suit, hand_affinity,
+    )
+    return scorer.search_rows(hand_cards, *limits)

@@ -12,7 +12,7 @@ from balatro_bot.infrastructure.state_adapter import adapt_state
 from tests.conftest import card, joker
 
 SRC = Path(__file__).resolve().parent.parent / "src" / "balatro_bot"
-SEARCH_FUNCTIONS = {"best_hand", "enumerate_hands"}
+SEARCH_FUNCTIONS = {"best_hand", "enumerate_hands", "play_rows"}
 
 
 def _imports_search(path: Path) -> bool:

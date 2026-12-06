@@ -71,10 +71,10 @@ def _stone_joker(ab: dict, state: dict, counters: dict) -> Values:
 
 
 def _blue_joker(ab: dict, state: dict, counters: dict) -> Values:
-    deck = (state.get("cards") or {}).get("cards")
-    if not isinstance(deck, list):
-        return {}
-    return {"chips": _num(ab, "extra") * len(deck)}  # card.lua:753, #G.deck.cards
+    pile = state.get("cards") or {}
+    deck = pile.get("cards")
+    size = len(deck) if isinstance(deck, list) else pile.get("count")
+    return {} if size is None else {"chips": _num(ab, "extra") * size}  # card.lua:753, #G.deck.cards
 
 
 def _abstract(ab: dict, state: dict, counters: dict) -> Values:

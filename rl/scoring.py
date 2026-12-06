@@ -9,18 +9,61 @@ of the bot's. The model reads these scores as inputs; it never sees the game's o
 
 from __future__ import annotations
 
+from functools import cached_property
+
+from rl.jackdaw_access import cards, compact_view, scoring_snapshot
 from rl.ordering import REPO  # noqa: F401  (puts src and the fork view on the path)
 
+from balatro_bot.domain.models.snapshot import Snapshot  # noqa: E402
 from balatro_bot.domain.policy.round_search import RoundSearch  # noqa: E402
+from balatro_bot.domain.scoring.kernel import HAND_NAMES  # noqa: E402,F401  (the hand ids of play rows)
 from balatro_bot.infrastructure.state_adapter import adapt_state  # noqa: E402
 from fork_view import augment  # noqa: E402
 
 
-def enumerate_plays(bot: dict, snap: dict) -> list[tuple]:
-    """Each legal play as ``(hand type, card positions, chips, mult, total, scoring
-    cards, chips still needed)``, best first. ``bot`` is the game's ``bot_view`` and
-    ``snap`` its ``to_dict``; ``bot`` gains the fork's fields."""
-    snapshot = adapt_state(augment(bot, snap))
-    need = max(int(snapshot.current_blind.score - snapshot.round.chips), 0)
-    return [(p.hand_name, list(p.card_indices), int(p.chips), float(p.mult), int(p.total),
-             len(p.scoring_cards), need) for p in RoundSearch.from_snapshot(snapshot).enumerate()]
+class Reading:
+    """One decision point's reads of a game, each made once. Jackdaw hands every read
+    over as text to parse, and the view (``rl.features.view_from``), its play previews
+    and the play order (``rl.ordering.put_in_order``) all read the same state. Only valid
+    until the game moves."""
+
+    def __init__(self, game) -> None:
+        self.game = game
+
+    @cached_property
+    def bot(self) -> dict:
+        """The bot's view of the game, its draw pile counted instead of listed
+        (``jackdaw_access.compact_view``); reading ``state`` adds balatrobot's fork's fields."""
+        return compact_view(self.game)
+
+    @cached_property
+    def jokers(self) -> tuple:
+        return cards(self.game, "jokers")
+
+    @cached_property
+    def hand(self) -> tuple:
+        return cards(self.game, "hand")
+
+    @cached_property
+    def snap(self) -> dict:
+        """The parts of the game's snapshot that scoring reads."""
+        return scoring_snapshot(self.game)
+
+    @cached_property
+    def state(self) -> Snapshot:
+        """The game as the bot's code reads it, without the draw pile's cards."""
+        return adapt_state(augment(self.bot, self.snap))
+
+    @cached_property
+    def search(self) -> RoundSearch:
+        """The round search with the game's rules for this round in force."""
+        return RoundSearch.from_snapshot(self.state)
+
+
+def enumerate_plays(reading: Reading) -> tuple[list[tuple], int]:
+    """Each legal play best first, as the kernel returns it (``RoundSearch.rows``: hand id
+    in ``kernel.HAND_NAMES``, played cards as bits, scoring card indices, chips, mult,
+    total), and the chips still needed to beat the blind."""
+    state = reading.state
+    need = max(int(state.current_blind.score - state.round.chips), 0)
+    return reading.search.rows(), need

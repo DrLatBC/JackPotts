@@ -38,13 +38,14 @@ ORDER_EDITIONS = frozenset(k[2:] for k, c in _CENTERS.items()
                            if c.get("set") == "Edition" and reorders(edition=k[2:].upper()))
 
 
-def order_can_change(game, cards) -> bool:
-    """Whether the bot's rule might play ``cards`` in other than hand order."""
+def order_can_change(game, cards, reading=None) -> bool:
+    """Whether the bot's rule might play ``cards`` in other than hand order. ``reading``
+    (``rl.scoring.Reading``) holds the game's reads already made at this decision point."""
     if len(cards) < 2:
         return False
-    if any(j.key in ORDER_JOKERS for j in game.jokers):
+    if any(j.key in ORDER_JOKERS for j in (reading or game).jokers):
         return True
-    hand = game.hand
+    hand = (reading or game).hand
     return any(hand[c].key in ORDER_CARDS or hand[c].edition in ORDER_EDITIONS for c in cards)
 
 
@@ -53,18 +54,22 @@ def bot_state(game) -> dict:
     return augment(game.bot_view(), game.to_dict())
 
 
-def bot_order(game, cards) -> list[int]:
+def bot_order(game, cards, reading=None) -> list[int]:
     """The hand positions ``cards`` in the order the bot would play them."""
-    return RoundSearch.from_snapshot(adapt_state(bot_state(game))).order(list(cards))
+    search = (reading.search if reading is not None
+              else RoundSearch.from_snapshot(adapt_state(bot_state(game))))
+    return search.order(list(cards))
 
 
-def put_in_order(game, cards, step=None) -> tuple[int, ...]:
+def put_in_order(game, cards, step=None, reading=None) -> tuple[int, ...]:
     """Reorder the game's hand so ``cards`` sit in the bot's play order among their own
     slots, every other card where it was. Each single swap goes through ``step``
-    (``game.step`` by default). Returns the hand positions to play."""
-    if not order_can_change(game, cards):
+    (``game.step`` by default). ``reading`` (``rl.scoring.Reading``) holds the game's reads
+    already made at this decision point. Returns the hand positions to play."""
+    if not order_can_change(game, cards, reading):
         return tuple(sorted(cards))
-    rearrange, played = play_plan(bot_order(game, cards), len(game.hand))
+    hand = (reading or game).hand
+    rearrange, played = play_plan(bot_order(game, cards, reading), len(hand))
     if rearrange is not None:
         step = step or game.step
         for at in left_moves(rearrange):

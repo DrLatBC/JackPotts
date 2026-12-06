@@ -22,6 +22,8 @@ class TestComputedFromGameState:
     def test_blue_joker_counts_draw_pile(self):
         # card.lua:753 — extra * #G.deck.cards
         assert _current("j_blue_joker", {"extra": 2}, cards=_cards(37)) == {"chips": 74}
+        # A pile counted instead of listed
+        assert _current("j_blue_joker", {"extra": 2}, cards={"count": 37}) == {"chips": 74}
 
     def test_abstract_counts_owned_jokers(self):
         # card.lua:788 — #G.jokers.cards * extra; the Abstract itself counts

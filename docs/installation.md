@@ -70,7 +70,9 @@ py -3.13 -m venv .venv-rl
 .venv-rl\Scripts\python.exe -m pip install -r rl\requirements-cpu.txt
 ```
 
-To rebuild it, delete `.venv-rl` while no learning run or stream is using it and run the same steps. Jackdaw installs from its GitHub release, checked against the pinned hash; PyPI's `jackdaw` is an unrelated package. To move to a newer Jackdaw or PyTorch, change its pin, rebuild, and run the learning-code tests ([Testing](testing.md#learning-code-tests)).
+To rebuild it, delete `.venv-rl` while no learning run or stream is using it and run the same steps. Jackdaw installs from the release of our fork, [DrLatBC/jackdaw-balatro](https://github.com/DrLatBC/jackdaw-balatro) (branch `fast-reads`), checked against the pinned hash; PyPI's `jackdaw` is an unrelated package. To move to a newer PyTorch, change its pin, rebuild, and run the learning-code tests ([Testing](testing.md#learning-code-tests)).
+
+The fork is upstream Jackdaw 0.2.6 plus two smaller reads of the game, `bot_view_compact` and `scoring_snapshot`, which `rl/jackdaw_access.py` needs; upstream's own wheel doesn't have them. Upstream 0.3.0 changed the observation and 0.4.0 the action space, so saved models don't carry over to them. To change the fork, raise the `+jackpotts.N` label in its `pyproject.toml`, build the wheel from its checkout with `python -m pip wheel . --no-deps -w dist`, publish it as a release tagged `jackpotts-0.2.6.N`, then update the pin's address and hash in `rl/requirements.txt` and `WRITTEN_FOR` in `rl/jackdaw_access.py`.
 
 `balatro_bot` is not installed into `.venv-rl` or `.venv-gpu`: `rl` puts its own checkout's `src` on the path, so a worktree runs its own bot code on whichever environment it uses, not the one checkout an editable install would point at.
 

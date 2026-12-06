@@ -2,8 +2,9 @@
 # PyTorch comes from requirements-cpu.txt (.venv-rl, CI) or AMD's ROCm index (.venv-gpu);
 # docs/installation.md has both setups. The scoring kernel is built from kernel/py.
 
-# Jackdaw's own release: the PyPI project named "jackdaw" is an unrelated package.
-jackdaw @ https://github.com/TylerFlar/jackdaw-balatro/releases/download/v0.2.6/jackdaw-0.2.6-cp312-abi3-win_amd64.whl#sha256=5cd46cd726c5806ee3ed1f6d6165f724c7537d1f93d288ca3f50aec91a17f17f
+# Our Jackdaw fork's release, which adds the compact reads rl/jackdaw_access.py uses: the PyPI
+# project named "jackdaw" is an unrelated package.
+jackdaw @ https://github.com/DrLatBC/jackdaw-balatro/releases/download/jackpotts-0.2.6.1/jackdaw-0.2.6%2Bjackpotts.1-cp312-abi3-win_amd64.whl#sha256=40f9cfa212ea6eaa566761c36cdc56fdb6f49a155bec4dfe6f9260238f94f4ca
 numpy==2.5.4
 gymnasium==1.4.0
 cloudpickle==3.1.2

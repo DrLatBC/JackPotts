@@ -13,10 +13,11 @@ import importlib.metadata
 import json
 from typing import Any
 
+from jackdaw.core.views import CardView
 from jackdaw.env import balatro_env
 from jackdaw.env.balatro_env import BalatroEnvironment
 
-WRITTEN_FOR = "0.2.6"
+WRITTEN_FOR = "0.2.6+jackpotts.1"
 
 
 class JackdawAPIError(RuntimeError):
@@ -28,6 +29,12 @@ def jackdaw_version() -> str:
         return importlib.metadata.version("jackdaw")
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
+
+
+def engine_version() -> str:
+    """The Jackdaw release whose engine is installed. Our fork's builds of it (a ``+`` label)
+    add reads and play the same runs, so saved policies and shards carry the release."""
+    return jackdaw_version().split("+")[0]
 
 
 def _missing(what: str) -> JackdawAPIError:
@@ -66,6 +73,27 @@ def snapshot(game) -> dict:
     rare non-finite number as ``{"$f": ...}``."""
     text = _get(_get(game, "_g", "Game._g"), "snapshot", "Game._g.snapshot")()
     return json.loads(text, object_hook=_special_float)
+
+
+def compact_view(game) -> dict:
+    """``game.bot_view()`` with the draw pile counted (``cards.tally``) instead of listed
+    and without the hands' examples (the fork's read)."""
+    return json.loads(_get(_get(game, "_g", "Game._g"), "bot_view_compact",
+                           "Game._g.bot_view_compact")())
+
+
+def scoring_snapshot(game) -> dict:
+    """The sections and card fields of ``game.to_dict()`` that ``fork_view.augment`` and
+    ``rl.features.round_targets`` read (the fork's read)."""
+    text = _get(_get(game, "_g", "Game._g"), "scoring_snapshot", "Game._g.scoring_snapshot")()
+    return json.loads(text, object_hook=_special_float)
+
+
+def cards(game, area: str) -> tuple:
+    """``game.hand``, ``game.jokers`` and the like (``area`` is the view's name) without
+    their second pass over the whole tree, as ``snapshot``."""
+    text = _get(_get(game, "_g", "Game._g"), "view", "Game._g.view")(area)
+    return tuple(CardView.from_snapshot(c) for c in json.loads(text, object_hook=_special_float))
 
 
 def _special_float(d: dict):

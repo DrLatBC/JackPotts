@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from balatro_bot.domain.scoring.base import arm_reduce_hand_levels, flint_halve_hand_levels
 from balatro_bot.domain.scoring.play_order import sort_play_order
-from balatro_bot.domain.scoring.search import HandCandidate, best_hand, enumerate_hands
+from balatro_bot.domain.scoring.search import HandCandidate, best_hand, enumerate_hands, play_rows
 
 if TYPE_CHECKING:
     from balatro_bot.domain.models.snapshot import Snapshot
@@ -123,6 +123,10 @@ class RoundSearch:
                   hands_left: int | None = None) -> list[HandCandidate]:
         """Every allowed play, best first."""
         return enumerate_hands(**self._params(cards, hands_left))
+
+    def rows(self, cards: list | None = None, *, hands_left: int | None = None) -> list[tuple]:
+        """``enumerate``'s plays as the kernel returns them (``search.play_rows``)."""
+        return play_rows(**self._params(cards, hands_left))
 
     def best(self, cards: list | None = None, *,
              hands_left: int | None = None) -> HandCandidate | None:

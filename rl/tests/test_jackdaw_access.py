@@ -6,6 +6,8 @@ import pytest
 from jackdaw.core import Game
 
 from rl import jackdaw_access as ja
+from rl.features import EDITIONS, ENHANCEMENTS, RANKS, SEALS, SUITS
+from rl.ordering import augment, bot_state
 from rl.playback import make_env
 
 
@@ -42,3 +44,57 @@ def test_the_installed_jackdaw_has_every_attribute_read():
     env.reset(seed="ACCESS01")
     copy, info = ja.copy_env(env)
     assert ja.ends_on_win(copy) and info["game"].state_hash() == game.state_hash()
+
+
+def _edited_game() -> Game:
+    """A run in its first hand, with jokers that count the whole deck and every kind of
+    changed card in the draw pile."""
+    from jackdaw.engine import actions as A
+    game = Game.new("b_red", 1, "ACCESS01")
+    game.step(A.SelectBlind())
+    snap = game.to_dict()
+    deck = snap["areas"]["deck"]
+    for i, center in enumerate(("m_bonus", "m_mult", "m_wild", "m_glass", "m_steel", "m_stone",
+                                "m_gold", "m_lucky")):
+        deck[i]["center"] = center
+    for i, seal in enumerate(("Gold", "Red", "Blue", "Purple")):
+        deck[i + 3]["seal"] = seal
+    game.replace_state(snap)
+    return game
+
+
+def test_the_compact_reads_say_what_the_full_ones_do():
+    game = _edited_game()
+    full, small = game.bot_view(), ja.compact_view(game)
+    deck, pile = full["cards"], small["cards"]
+    cards = deck.pop("cards")
+    tally = pile.pop("tally")
+    for hand in full["hands"].values():
+        hand.pop("example")
+    assert small == full
+
+    suit = dict(zip("SHCD", SUITS))
+    rank = dict(zip("23456789TJQKA", RANKS))
+    mods = [c["modifier"] if isinstance(c["modifier"], dict) else {} for c in cards]
+    faces = [(rank[c["value"]["rank"]], suit[c["value"]["suit"]]) for c, m in zip(cards, mods)
+             if m.get("enhancement") != "STONE"]
+    assert tally == [
+        *(faces.count((r, s)) for r in RANKS for s in SUITS),
+        *(sum(m.get("enhancement") == e for m in mods) for e in ENHANCEMENTS),
+        *(sum(m.get("edition") == e for m in mods) for e in EDITIONS),
+        *(sum(m.get("seal") == e for m in mods) for e in SEALS),
+    ]
+    assert sum(tally[52:60]) == 8 and sum(tally[-4:]) == 4
+
+    # The fork's fields come out the same from the scoring parts of the snapshot.
+    whole, part = bot_state(game), augment(ja.compact_view(game), ja.scoring_snapshot(game))
+    for state in (whole, part):
+        state.pop("cards")
+        for hand in state["hands"].values():
+            hand.pop("example", None)
+    assert part == whole
+
+
+def test_a_fork_build_is_its_release_engine(monkeypatch):
+    monkeypatch.setattr(ja, "jackdaw_version", lambda: "0.2.6+jackpotts.1")
+    assert ja.engine_version() == "0.2.6"

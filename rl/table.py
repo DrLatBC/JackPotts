@@ -27,6 +27,7 @@ from jackdaw.env.rewards import Transition
 from rl.features import View
 from rl.ordering import put_in_order
 from rl.playback import copy_env, env_from_game, env_view, make_env, no_legal_action
+from rl.scoring import Reading
 
 from balatro_bot.train_options import old  # noqa: E402  (src is on the path once rl.ordering is imported)
 
@@ -122,6 +123,7 @@ class Table:
                  order_plays: bool, steps: int = 0, points: float = 0.0) -> None:
         self.seed = seed
         self._env, self._info = env, info
+        self._reading: Reading | None = None
         self.reward, self.endless, self.order_plays = reward, endless, order_plays
         self.steps, self.points = steps, points
 
@@ -164,17 +166,24 @@ class Table:
     @property
     def view(self) -> View:
         """What the model sees at this decision point."""
-        return env_view(self._info)
+        return env_view(self._info, self._read())
+
+    def _read(self) -> Reading:
+        """The game's reads at this decision point, shared by the view and the play order."""
+        if self._reading is None:
+            self._reading = Reading(self.game)
+        return self._reading
 
     def step(self, move: FactoredAction) -> Step:
         """Play ``move``; a play goes out in the bot's order unless the table was made
         with ``order_plays=False``."""
         if self.order_plays and move.action_type == ActionType.PlayHand:
-            move = replace(move, card_target=put_in_order(self.game, move.card_target))
+            move = replace(move, card_target=put_in_order(self.game, move.card_target,
+                                                          reading=self._read()))
         _, terminated, truncated, _, info = self._env.step(move)
         t = Transition.from_step(move, terminated, truncated, info)
         earned = self.reward.points(t) if self.reward is not None else 0.0
-        self._info = info
+        self._info, self._reading = info, None
         self.steps += 1
         self.points += earned
         stuck = not (terminated or truncated) and no_legal_action(info)

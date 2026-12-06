@@ -10,6 +10,7 @@ game, so training and play see the same numbers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 
@@ -22,7 +23,7 @@ from jackdaw.env.action_space import (
 from jackdaw.env.game_interface import GameState
 from jackdaw.env.observation import NUM_CENTER_KEYS, Observation, center_key_id
 
-from rl.jackdaw_access import env_view, played_this_round, snapshot
+from rl.jackdaw_access import env_view, played_this_round
 
 LEGALITY = "vanilla"
 MAX_FREE_MOVES = DEFAULT_MAX_FREE_MOVES
@@ -142,10 +143,15 @@ def view_of(game, free: bool = True) -> View:
     return view_from(game, *env_view(game, LEGALITY, free))
 
 
-def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits) -> View:
+def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits,
+              reading=None) -> View:
     """The view for an observation and mask already read from ``game`` (the
-    environment returns both with every step)."""
+    environment returns both with every step). ``reading`` (``rl.scoring.Reading``) holds
+    the game's reads at this decision point, for the play order to reuse."""
     from rl.legal import targets, zeroed_plays  # rl.legal reads View from here
+    from rl.scoring import Reading
+
+    reading = reading or Reading(game)
 
     n_pack = obs.pack_cards.shape[0]
     extra = np.zeros((n_pack, D_PACK_EXTRA), np.float32)
@@ -157,23 +163,31 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
     cons = np.zeros((n_cons, D_CONS_EXTRA), np.float32)
     for i, item in enumerate(item_ids(obs.consumables[:, 0])):
         cons[i] = targets(game, "consumables", i, item)
-    bot = game.bot_view()
-    jokers = game.jokers
+    bot = reading.bot
+    jokers = reading.jokers
     held = {j.key for j in jokers if not j.debuff}
     play_legal = bool(mask.type_mask[ActionType.PlayHand])
-    snap = snapshot(game) if play_legal or held & TARGET_JOKERS else None
+    snap = reading.snap if play_legal or held & TARGET_JOKERS else None
     aims = round_targets(snap)
     hand = card_extras((bot.get("hand") or {}).get("cards") or [], held, aims)
     pack = card_extras((bot.get("pack") or {}).get("cards") or [], held, aims)
     if len(hand) != obs.hand_cards.shape[0] or len(pack) != n_pack:
         raise RuntimeError("the bot view's hand or pack differs from the observation's")
-    plays, bits = (play_previews(bot, snap) if play_legal
+    plays, bits = (play_previews(reading) if play_legal
                    else (np.zeros((0, D_PLAY), np.float32), np.zeros(0, np.int64)))
     return View(obs, mask, state, tuple(splits), extra, cons, round_facts(game),
                 zeroed_plays(game, mask), hand_extra=hand, pack_card_extra=pack,
                 joker_extra=joker_extras(jokers, aims),
                 glob_extra=np.concatenate([deck_facts(bot), upcoming_boss(bot)]),
                 plays=plays, play_bits=bits)
+
+
+@cache
+def _play_types() -> np.ndarray:
+    """Each kernel hand id's ``HAND_TYPES`` column value: its index plus 1, 0 if absent."""
+    from rl.scoring import HAND_NAMES
+    return np.array([HAND_TYPES.index(n) + 1 if n in HAND_TYPES else 0 for n in HAND_NAMES],
+                    np.float32)
 
 
 TARGET_JOKERS = frozenset({"j_idol", "j_mail", "j_ancient", "j_castle"})
@@ -254,29 +268,15 @@ def joker_extras(jokers, targets: dict) -> np.ndarray:
 
 
 def deck_facts(bot: dict) -> np.ndarray:
-    """``D_DECK`` columns from the bot's view of the game: the draw pile's cards by rank and
-    suit and by enhancement, edition and seal, its size and the whole deck's."""
+    """``D_DECK`` columns from the compact view (``jackdaw_access.compact_view``): the draw
+    pile's cards by rank and suit and by enhancement, edition and seal, in the tally's order
+    (``RANKS`` x ``SUITS``, ``ENHANCEMENTS``, ``EDITIONS``, ``SEALS``), its size and the whole
+    deck's."""
+    deck = bot["cards"]
     out = np.zeros(D_DECK, np.float32)
-    draw = (bot.get("cards") or {}).get("cards") or []
-    at_enh = len(RANKS) * len(SUITS)
-    at_ed, at_seal = at_enh + len(ENHANCEMENTS), at_enh + len(ENHANCEMENTS) + len(EDITIONS)
-    for c in draw:
-        value = c.get("value") or {}
-        mod = c.get("modifier") if isinstance(c.get("modifier"), dict) else {}
-        enh = mod.get("enhancement")
-        if enh != "STONE":
-            suit, rank = _BOT_SUIT.get(value.get("suit")), _BOT_RANK.get(value.get("rank"))
-            if suit and rank:
-                out[RANKS.index(rank) * len(SUITS) + SUITS.index(suit)] += 1
-        if enh in ENHANCEMENTS:
-            out[at_enh + ENHANCEMENTS.index(enh)] += 1
-        if mod.get("edition") in EDITIONS:
-            out[at_ed + EDITIONS.index(mod["edition"])] += 1
-        if mod.get("seal") in SEALS:
-            out[at_seal + SEALS.index(mod["seal"])] += 1
+    out[:-2] = deck["tally"]
     out[:-2] /= 13.0
-    whole = (bot.get("cards") or {}).get("limit") or len(draw)
-    out[-2], out[-1] = len(draw) / 52.0, whole / 52.0
+    out[-2], out[-1] = deck["count"] / 52.0, (deck["limit"] or deck["count"]) / 52.0
     return out
 
 
@@ -292,18 +292,24 @@ def upcoming_boss(bot: dict) -> np.ndarray:
     return out
 
 
-def play_previews(bot: dict, snap: dict) -> tuple[np.ndarray, np.ndarray]:
+def play_previews(reading) -> tuple[np.ndarray, np.ndarray]:
     """Every legal play as the scoring kernel sees it (the game's round rules: The
     Psychic's five cards, The Eye, The Mouth once a hand is played, Cerulean Bell's
-    forced card), as ``(plays (n, D_PLAY), bits (n,))``."""
+    forced card), as ``(plays (n, D_PLAY), bits (n,))``. ``reading`` is the decision
+    point's ``rl.scoring.Reading``."""
     from rl.scoring import enumerate_plays
-    found = enumerate_plays(bot, snap)
-    plays = np.zeros((len(found), D_PLAY), np.float32)
-    bits = np.zeros(len(found), np.int64)
-    for i, (hand, cards, chips, mult, total, scoring, need) in enumerate(found):
-        plays[i] = (HAND_TYPES.index(hand) + 1 if hand in HAND_TYPES else 0, chips, mult, total,
-                    scoring, need)
-        bits[i] = sum(1 << c for c in cards)
+    rows, need = enumerate_plays(reading)
+    plays = np.zeros((len(rows), D_PLAY), np.float32)
+    bits = np.zeros(len(rows), np.int64)
+    if rows:
+        hand, played, scoring, chips, mult, total = zip(*rows)
+        plays[:, 0] = _play_types()[list(hand)]
+        plays[:, 1] = np.trunc(np.array(chips, np.float64))
+        plays[:, 2] = mult
+        plays[:, 3] = np.trunc(np.array(total, np.float64))
+        plays[:, 4] = [len(s) for s in scoring]
+        plays[:, 5] = need
+        bits[:] = played
     return plays, bits
 
 

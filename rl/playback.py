@@ -65,11 +65,12 @@ def no_legal_action(info: dict) -> bool:
     return not info["action_mask"].type_mask.any()
 
 
-def env_view(info: dict) -> View:
-    """The view of the decision point an environment step or reset returned."""
+def env_view(info: dict, reading=None) -> View:
+    """The view of the decision point an environment step or reset returned. ``reading``
+    (``rl.scoring.Reading``) keeps the game's reads for whatever else reads this point."""
     return view_from(
         info["game"], info["observation"], info["action_mask"], info["state"],
-        info["shop_splits"],
+        info["shop_splits"], reading,
     )
 
 

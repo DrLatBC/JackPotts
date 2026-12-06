@@ -7,7 +7,6 @@ The fixture games (``conftest.py``) contain every case below between them.
 
 from __future__ import annotations
 
-import importlib.metadata
 import random
 
 import numpy as np
@@ -18,6 +17,7 @@ from balatro_bot.replays import ReplayWriter
 from rl import dataset
 from rl.convert import MAX_PLAY, left_moves, selection, usable_records
 from rl.features import item_ids
+from rl.jackdaw_access import engine_version
 from rl.legal import AURA_ID, card_sets
 from rl.playback import play_back
 
@@ -214,7 +214,7 @@ def test_aura_takes_exactly_one_card_without_an_edition(converted):
 
 
 def test_shard_is_stamped_and_keeps_every_example(shard, converted):
-    assert str(shard["jackdaw"]) == importlib.metadata.version("jackdaw")
+    assert str(shard["jackdaw"]) == engine_version()
     assert int(shard["action_version"]) == ACTION_VERSION
     examples = all_examples(converted)
     assert len(shard) == len(examples)

@@ -400,9 +400,20 @@ class KernelScorer:
     ) -> list[tuple]:
         """Every allowed play, best first, as (hand name, card indices, chips, mult,
         total, scoring card indices)."""
+        return [self._found(f) for f in self.search_rows(
+            hand_cards, max_select, min_select, required_hand, required_card_indices,
+            excluded_hands, hand_affinity)]
+
+    def search_rows(
+        self, hand_cards: list, max_select: int = 5, min_select: int = 1, required_hand: str | None = None,
+        required_card_indices: set[int] | None = None, excluded_hands: set[str] | None = None,
+        hand_affinity: dict[str, float] | None = None,
+    ) -> list[tuple]:
+        """``search``'s plays as the kernel returns them: (hand id in ``HAND_NAMES``, played
+        cards as bits, scoring card indices, chips, mult, total)."""
         args = self._search_args(hand_cards, max_select, min_select, required_hand,
                                  required_card_indices, excluded_hands, hand_affinity)
-        return [self._found(f) for f in self._kernel.search(*args)]
+        return self._kernel.search(*args)
 
     def best(
         self, hand_cards: list, max_select: int = 5, min_select: int = 1, required_hand: str | None = None,

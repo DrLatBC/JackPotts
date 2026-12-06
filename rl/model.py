@@ -29,7 +29,6 @@ a checkpoint saved before the network gained inputs or parts loads widened with 
 from __future__ import annotations
 
 import copy
-import importlib.metadata
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +48,7 @@ from jackdaw.env.observation import (
 )
 
 from rl.dataset import D_GLOB_EXTRA, Examples, bits_to_cards, cards_to_bits
+from rl.jackdaw_access import engine_version
 from rl.legal import MAX_SELECT, Asked, Subsets, selections
 from rl.text import D_TEXT, table as text_table
 from rl.features import (
@@ -416,7 +416,7 @@ def save_model(path: Path, model: Policy, meta: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({
         "state": {k: v.cpu() for k, v in model.state_dict().items()}, "config": model.config,
-        "meta": meta, "jackdaw": importlib.metadata.version("jackdaw"),
+        "meta": meta, "jackdaw": engine_version(),
         "action_version": ACTION_VERSION,
     }, path)
 
@@ -425,7 +425,7 @@ def load_model(path: str | Path) -> tuple[Policy, dict]:
     """A saved policy on the CPU, ready to play, and its meta; checked against the
     simulator and action space installed here."""
     saved = torch.load(path, weights_only=False, map_location="cpu")
-    here = (importlib.metadata.version("jackdaw"), ACTION_VERSION)
+    here = (engine_version(), ACTION_VERSION)
     if (saved["jackdaw"], saved["action_version"]) != here:
         raise ValueError(f"{path} was trained on jackdaw {saved['jackdaw']} action version "
                          f"{saved['action_version']}; this is {here}")
