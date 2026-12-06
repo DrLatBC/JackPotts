@@ -396,5 +396,6 @@ fn jackpotts_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(joker_phases, m)?)?;
     m.add_class::<Lineup>()?;
     m.add("CARD_BYTES", CARD_BYTES)?;
+    m.add("SOURCE_HASH", env!("JACKPOTTS_KERNEL_SOURCE_HASH"))?;
     Ok(())
 }

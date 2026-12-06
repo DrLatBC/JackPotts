@@ -45,26 +45,21 @@ Leaving these blank disables the dashboard client entirely: everything runs the 
 
 ## Build the scoring kernel
 
-`kernel/` holds hand search and scoring in Rust, and it is the only scorer: the code that uses it stops at import if it isn't built. It needs Rust (`winget install --id Rustlang.Rustup -e`) and, on Windows, Visual Studio's "Desktop development with C++" workload with a Windows SDK. Build it into the panel's environment, `.venv`, from the repo root:
+`kernel/` holds hand search and scoring in Rust, and it is the only scorer: the code that uses it stops at import if it isn't built. It needs Rust (`winget install --id Rustlang.Rustup -e`) and, on Windows, Visual Studio's "Desktop development with C++" workload with a Windows SDK. Every environment that scores gets its own build: the panel's `.venv`, the learning code's `.venv-rl` and, if you set it up, `.venv-gpu`. From the repo root:
 
 ```powershell
-$env:VIRTUAL_ENV = "$PWD\.venv"
-.venv\Scripts\python.exe -m pip install maturin
-Set-Location kernel\py
-..\..\.venv\Scripts\maturin.exe develop --release
-Set-Location ..\..
+.venv\Scripts\python.exe -m pip install --force-reinstall --no-deps .\kernel\py
 ```
-
-The learning code in `.venv-rl` orders plays through the kernel too. Build a wheel for it and install it there:
 
 ```powershell
-Set-Location kernel\py
-..\..\.venv\Scripts\maturin.exe build --release -i ..\..\.venv-rl\Scripts\python.exe -o ..\..\dist
-Set-Location ..\..
-.venv-rl\Scripts\python.exe -m pip install --force-reinstall --no-deps (Get-ChildItem dist\jackpotts_kernel-*.whl | Select-Object -Last 1).FullName
+.venv-rl\Scripts\python.exe -m pip install --force-reinstall --no-deps .\kernel\py
 ```
 
-Rebuild after any change under `kernel/`, and only while no learning run or stream is playing: a running one holds the built module open. `tests/test_kernel_cases.py` checks the kernel against its saved answers (`tests/kernel_expected.json`) on generated hands and lineups.
+```powershell
+.venv-gpu\Scripts\python.exe -m pip install --force-reinstall --no-deps .\kernel\py
+```
+
+Each build carries a hash of the sources under `kernel/` (`jackpotts_kernel.SOURCE_HASH`, stamped by `kernel/py/build.rs`). On import, `domain/scoring/kernel_source.py` hashes the repo's `kernel/` the same way and refuses a build that doesn't match, with the environment and the command to rebuild it. So rebuild every environment after any change under `kernel/`, including a pull that brings one, and only while no learning run or stream is playing: a running one holds the built module open. `tests/test_kernel_source.py` covers the check; `tests/test_kernel_cases.py` checks the kernel against its saved answers (`tests/kernel_expected.json`) on generated hands and lineups.
 
 ## Learning environment
 
@@ -77,7 +72,7 @@ A learning run with DEVICE GPU (`rl.ppo train --device gpu`) plays and learns on
 ```powershell
 py -3.13 -m venv .venv-gpu
 .venv-gpu\Scripts\python.exe -m pip install --index-url https://nightly.repo.amd.com/rocm/whl-next/ "torch[device-gfx1030]"
-.venv-gpu\Scripts\python.exe -m pip install pytest sim\wheels\jackdaw-0.2.6-cp312-abi3-win_amd64.whl (Get-ChildItem dist\jackpotts_kernel-*.whl | Select-Object -Last 1).FullName
+.venv-gpu\Scripts\python.exe -m pip install pytest sim\wheels\jackdaw-0.2.6-cp312-abi3-win_amd64.whl .\kernel\py
 .venv-gpu\Scripts\python.exe -m pytest rl\tests\test_device.py -q
 ```
 

@@ -19,8 +19,12 @@ try:
 except ImportError as err:
     raise ImportError(
         "The compiled scoring kernel (jackpotts_kernel) is not built into this environment. "
-        "Build it as docs/installation.md describes (maturin develop --release in kernel/py)."
+        "Build it as docs/installation.md describes ('Build the scoring kernel')."
     ) from err
+
+from balatro_bot.domain.scoring import kernel_source
+
+kernel_source.check(_kernel)
 
 from balatro_bot.cards import (
     _SUIT_BIT,
