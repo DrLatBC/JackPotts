@@ -293,9 +293,9 @@ def upcoming_boss(bot: dict) -> np.ndarray:
 
 
 def play_previews(bot: dict, snap: dict) -> tuple[np.ndarray, np.ndarray]:
-    """Every legal play as the scoring kernel sees it (the bot's own round rules: The
-    Psychic's five cards, The Eye, The Mouth, Cerulean Bell's forced card), as
-    ``(plays (n, D_PLAY), bits (n,))``."""
+    """Every legal play as the scoring kernel sees it (the game's round rules: The
+    Psychic's five cards, The Eye, The Mouth once a hand is played, Cerulean Bell's
+    forced card), as ``(plays (n, D_PLAY), bits (n,))``."""
     from rl.scoring import enumerate_plays
     found = enumerate_plays(bot, snap)
     plays = np.zeros((len(found), D_PLAY), np.float32)

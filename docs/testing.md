@@ -10,7 +10,7 @@ pytest tests/test_scoring_accuracy.py    # one file
 pytest -k madness                        # by keyword
 ```
 
-These cover scoring and the kernel, joker effects, state adaptation, strategy, round context and search, play order, jobs, the control panel and the stream. CI runs this suite.
+These cover scoring and the kernel, joker effects, state adaptation, the round search and its boss rules, play order, jobs, the control panel and the stream. CI runs this suite.
 
 ## Learning-code tests
 

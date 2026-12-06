@@ -16,12 +16,6 @@ PHASE_CHIPS = 1      # Adds flat chips
 PHASE_MULT = 2       # Adds flat mult
 PHASE_XMULT = 3      # Multiplies mult
 
-# Xmult jokers that fire while each card scores or is held, before the joker
-# phase, so their own slot barely matters. They still sort with the xmult group.
-PER_CARD_XMULT = frozenset({
-    "j_photograph", "j_triboulet", "j_ancient", "j_bloodstone", "j_baron", "j_idol",
-})
-
 # One-line jokers take their phase from the kernel's table (kernel/core/src/jokers.rs).
 _KERNEL_PHASE = {"chips": PHASE_CHIPS, "mult": PHASE_MULT, "xmult": PHASE_XMULT}
 
@@ -157,25 +151,3 @@ def joker_role(key: str) -> str:
     ``"other"`` (retriggers, economy and utility, and jokers this table does not know)."""
     return _ROLE.get(_phase_map().get(key), "other")
 
-
-def get_joker_edition_phase(joker) -> int:
-    """Return the scoring phase implied by a joker's edition (if any).
-
-    Foil → chips phase, Holo → mult phase, Polychrome → xmult phase.
-    No edition → PHASE_NOOP (no secondary phase).
-    """
-    from balatro_bot.domain.models.joker import Joker
-    if isinstance(joker, Joker):
-        edition = joker.modifier.edition or ""
-    else:
-        mod = joker.get("modifier", joker.get("value", {}).get("modifier", {}))
-        if isinstance(mod, list):
-            return PHASE_NOOP
-        edition = mod.get("edition", "")
-    if edition == "FOIL":
-        return PHASE_CHIPS
-    if edition in ("HOLO", "HOLOGRAPHIC"):
-        return PHASE_MULT
-    if edition == "POLYCHROME":
-        return PHASE_XMULT
-    return PHASE_NOOP

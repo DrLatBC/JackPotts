@@ -9,7 +9,6 @@ from jackdaw.env.game_spec import FactoredAction
 import random
 from itertools import combinations
 
-from balatro_bot.context import RoundContext
 from balatro_bot.domain.scoring.play_order import play_plan
 from rl import dataset
 from rl.convert import left_moves
@@ -81,20 +80,6 @@ def test_the_order_scores_at_least_what_the_bot_played(shard):
             plays += 1
             better += new > old
     assert plays > 100
-
-
-def test_the_order_is_the_bot_round_search_order(shard):
-    """rl plays in the order the bot's own round search gives for the same state."""
-    reordered = 0
-    for g in range(shard.n_games):
-        for i, game in _plays(shard, g):
-            cards = list(shard.action(i).card_target)
-            if not order_can_change(game, cards):
-                continue
-            order = bot_order(game, cards)
-            assert order == RoundContext.from_state(bot_state(game)).search.order(cards), (g, i)
-            reordered += order != sorted(cards)
-    assert reordered > 0
 
 
 def _order_holds(game, cards) -> bool:

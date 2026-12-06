@@ -64,6 +64,20 @@ def test_the_mouth_masks_every_play_but_the_first_type():
     assert view.zeroed and all(hand_type(game, b) != "High Card" for b in view.zeroed)
 
 
+def test_the_mouth_previews_every_play_before_the_first_hand():
+    """Any hand type may open The Mouth's round, so every play is previewed with its
+    score; no type the bot would commit to narrows them."""
+    view = view_of(boss_game("bl_mouth"))
+    assert set(view.play_bits.tolist()) == set(legal_plays(view))
+
+
+def test_the_mouth_previews_only_the_first_type_after_the_first_hand():
+    game = boss_game("bl_mouth")
+    game.step(A.PlayHand(card_indices=(0,)))
+    bits = view_of(game).play_bits.tolist()
+    assert bits and all(hand_type(game, b) == "High Card" for b in bits)
+
+
 def test_when_every_play_scores_zero_none_is_masked():
     game = boss_game("bl_mouth")
     pair = next((i, j) for i in range(len(game.hand)) for j in range(i)

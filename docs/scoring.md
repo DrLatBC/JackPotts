@@ -28,46 +28,28 @@ Handled in `domain/scoring/`:
 
 ## Boss blinds
 
-Most boss blinds are handled by mutating `RoundContext` before decisions are made (`context.py`):
+The game's round rules are set once per decision by `RoundSearch.from_snapshot` (`domain/policy/round_search.py`), which the model's play previews and play order (`rl/scoring.py`, `rl/ordering.py`) use. A disabled boss sets none of them.
 
 | Boss | Handling |
 |------|----------|
 | The Flint | Halve all hand levels |
-| The Arm | Reduce hand levels on play |
-| The Eye | Track played hand types; exclude from best-hand search |
-| The Needle | Treated as one-shot via `hands_left=1` |
-| The Head / Club / Window | Set `scoring_suit` (feeds `CardProtection`) |
-| The Mouth | Hand type lock |
+| The Arm | Lower hand levels |
+| The Eye | Hand types already played this round are excluded |
+| The Mouth | Once the round's first hand is played, only its type |
 | The Psychic | 5-card minimum |
-| Verdant Leaf | `VerdantLeafUnlock` rule sells to clear debuff |
-| Crimson Heart | Score discount |
-| Cerulean Bell | Forced card index |
-| The Ox | `most_played` tracking from API |
-| The Wall | Milk margin in play policy |
+| Cerulean Bell | The highlighted card is in every play |
+| The Ox | This round's most played hand, for the scorer's money loss |
 
-Still on the backlog: The Goad, Serpent, Water, Tooth, Fish, Hook, Pillar, Plant. See the TODOs in [CLAUDE.md](../CLAUDE.md) for specifics.
+Before The Mouth's first hand any type may be played, so every play is previewed. The suit bosses (The Head, The Club, The Window, The Goad) reach the scorer as each card's own debuff flag, which the game sets. The scorer's own blind effects (The Hook, The Tooth, The Ox) are in `domain/scoring/kernel.py` and `kernel/core/src/jokers.rs`.
 
 ## The Idol mod patch
 
 Upstream balatrobot does not expose `G.GAME.current_round.idol_card` — The Idol's per-round target rank+suit. Without it, The Idol's ×2 mult couldn't be predicted and scoring diverged from actuals on ~99% of hands with The Idol active.
 
-Jack Potts ships with a patch on the [DrLatBC/balatrobot](https://github.com/DrLatBC/balatrobot) fork (`main` branch). The patch adds `round.idol_card = {rank, suit}` to the gamestate serializer in `src/lua/utils/gamestate.lua`. The bot threads this through `Snapshot -> RoundContext -> KernelScorer` to the Idol's per-card effect in `kernel/core/src/jokers.rs`, applying ×2 mult per matching scored card.
+Jack Potts ships with a patch on the [DrLatBC/balatrobot](https://github.com/DrLatBC/balatrobot) fork (`main` branch). The patch adds `round.idol_card = {rank, suit}` to the gamestate serializer in `src/lua/utils/gamestate.lua`. The bot threads this through `Snapshot -> RoundSearch -> KernelScorer` to the Idol's per-card effect in `kernel/core/src/jokers.rs`, applying ×2 mult per matching scored card.
 
 When upstream merges changes to `gamestate.lua`, verify the idol_card block survives.
 
 ## Hand enumeration
 
-`domain/scoring/search.py` enumerates every 5-card subset (or smaller for hands like Pair / High Card) via `enumerate_hands`. With jokers owned, candidates are ranked by total score; without, by hand-type priority first.
-
-`discard_candidates` returns unranked chase tuples — the policy layer does the Monte Carlo ranking (see [architecture.md](architecture.md#unified-discard-ranking)).
-
-## Strategy layer
-
-`strategy.py` derives a `Strategy` from the current joker set:
-
-- `preferred_hands` — joker hand-type affinity weights
-- `preferred_suits` — joker suit affinity
-- `preferred_ranks` — joker rank affinity (Triboulet K/Q, Fibonacci, Even Steven, …)
-- `active_archetypes` — cross-cutting builds (face card, etc.)
-
-This drives planet buying, discard protection, pack picks, joker valuation, and consumable targeting.
+`domain/scoring/search.py` enumerates every selection of one to five cards through the kernel (`enumerate_hands`), best first. Every caller goes through the round search (guard test in `tests/test_round_search.py`).

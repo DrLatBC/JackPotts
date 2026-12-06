@@ -156,7 +156,7 @@ class Uploader:
 
     def start(self) -> threading.Thread | None:
         """The upload thread, or None while the dashboard isn't configured."""
-        if not dashboard_client._url():
+        if not dashboard_client.configured():
             return None
         thread = threading.Thread(target=self._loop, name="dashboard-sync", daemon=True)
         thread.start()

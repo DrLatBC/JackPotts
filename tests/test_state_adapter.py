@@ -2,7 +2,7 @@
 
 import pytest
 
-from balatro_bot.context import RoundContext
+from balatro_bot.domain.policy.round_search import RoundSearch
 from balatro_bot.infrastructure.state_adapter import adapt_state
 from tests.conftest import card, joker
 
@@ -49,18 +49,17 @@ def test_adapt_state_extracts_current_blind_and_round_fields():
     assert snapshot.current_blind.score == 500
 
 
-def test_round_context_from_snapshot_matches_round_rules():
-    ctx = RoundContext.from_snapshot(adapt_state(_make_state()))
+def test_round_search_from_snapshot_matches_round_rules():
+    search = RoundSearch.from_snapshot(adapt_state(_make_state()))
 
-    assert ctx.blind_name == "The Psychic"
-    assert ctx.blind_score == 500
-    assert ctx.chips_scored == 120
-    assert ctx.chips_remaining == 380
-    assert ctx.min_cards == 5
-    assert ctx.ante == 2
-    assert ctx.round_num == 5
-    assert ctx.ancient_suit == "D"
-    assert ctx.best is not None
+    assert search.blind_name == "The Psychic"
+    assert search.min_cards == 5
+    assert search.money == 17
+    assert search.hands_left == 2
+    assert search.discards_left == 1
+    assert search.joker_limit == 6
+    assert search.ancient_suit == "D"
+    assert search.best() is not None
 
 
 def test_adapt_state_computes_joker_current_values_the_state_lacks():

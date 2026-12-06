@@ -4,7 +4,7 @@
 - Four Fingers Flush House/Flush Five scoring cards
 - Flower Pot ignores debuffed WILD cards
 - The Ox zeroes money before Bull calculates
-- Luchador sell clears boss restrictions (context-level)
+- Luchador sell clears boss restrictions (round search)
 """
 
 import math
@@ -17,6 +17,7 @@ from balatro_bot.domain.scoring.classify import (
 )
 from balatro_bot.domain.scoring.estimate import score_hand, score_hand_detailed
 from balatro_bot.cards import card_rank
+from balatro_bot.domain.policy.round_search import RoundSearch
 from tests.conftest import card, wild_card, stone_card, joker
 
 
@@ -329,7 +330,7 @@ class TestOxBull:
 
 
 # ---------------------------------------------------------------------------
-# Luchador sell clears boss restrictions (context-level)
+# Luchador sell clears boss restrictions (round search)
 # ---------------------------------------------------------------------------
 
 class TestLuchadorBossDisable:
@@ -374,45 +375,23 @@ class TestLuchadorBossDisable:
 
     def test_mouth_locked_when_active(self):
         """The Mouth should lock hand type when boss is active."""
-        from balatro_bot.context import RoundContext
         snap = self._make_snapshot("The Mouth", boss_disabled=False)
-        ctx = RoundContext.from_snapshot(snap)
-        assert ctx.mouth_locked_hand == "Flush"
+        assert RoundSearch.from_snapshot(snap).mouth_hand == "Flush"
 
     def test_mouth_unlocked_when_boss_disabled(self):
         """The Mouth lock should be cleared when boss is disabled."""
-        from balatro_bot.context import RoundContext
         snap = self._make_snapshot("The Mouth", boss_disabled=True)
-        ctx = RoundContext.from_snapshot(snap)
-        assert ctx.mouth_locked_hand is None
+        assert RoundSearch.from_snapshot(snap).mouth_hand is None
 
     def test_eye_restrictions_cleared_when_disabled(self):
         """The Eye's excluded hands should be None when boss is disabled."""
-        from balatro_bot.context import RoundContext
         snap = self._make_snapshot("The Eye", boss_disabled=True)
-        ctx = RoundContext.from_snapshot(snap)
-        assert ctx.eye_used_hands is None
+        assert RoundSearch.from_snapshot(snap).eye_used is None
 
     def test_psychic_min_cards_cleared_when_disabled(self):
         """The Psychic's 5-card minimum should revert to 1."""
-        from balatro_bot.context import RoundContext
         snap = self._make_snapshot("The Psychic", boss_disabled=True)
-        ctx = RoundContext.from_snapshot(snap)
-        assert ctx.min_cards == 1
-
-    def test_head_debuff_cleared_when_disabled(self):
-        """The Head's suit debuff should not apply when disabled."""
-        from balatro_bot.context import RoundContext
-        snap = self._make_snapshot("The Head", boss_disabled=True)
-        ctx = RoundContext.from_snapshot(snap)
-        assert ctx.scoring_suit is None
-
-    def test_crimson_heart_discount_cleared_when_disabled(self):
-        """Crimson Heart's score discount should revert to 1.0."""
-        from balatro_bot.context import RoundContext
-        snap = self._make_snapshot("Crimson Heart", boss_disabled=True)
-        ctx = RoundContext.from_snapshot(snap)
-        assert ctx.score_discount == 1.0
+        assert RoundSearch.from_snapshot(snap).min_cards == 1
 
     def test_boss_disabled_propagates_through_state_adapter(self):
         """_boss_disabled flag on raw state dict reaches BlindSnapshot."""

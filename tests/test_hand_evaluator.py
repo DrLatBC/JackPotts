@@ -5,7 +5,6 @@ from balatro_bot.domain.scoring.estimate import score_hand
 from balatro_bot.domain.scoring.search import (
     best_hand,
     enumerate_hands,
-    discard_candidates,
 )
 from balatro_bot.cards import card_chip_value
 from tests.conftest import card, stone_card, wild_card, joker
@@ -135,21 +134,6 @@ class TestBestHand:
         result = best_hand(cards)
         assert result is not None
         assert result.hand_name == "Two Pair"
-
-
-# ---------------------------------------------------------------------------
-# Discard tests
-# ---------------------------------------------------------------------------
-
-class TestDiscard:
-    def test_discards_dead_cards(self):
-        cards = [card("K", "H"), card("K", "D"), card("3", "C"), card("5", "S"), card("7", "H")]
-        suggestions = discard_candidates(cards)
-        assert len(suggestions) > 0
-        candidate = suggestions[0]
-        assert 0 not in candidate.discard_indices
-        assert 1 not in candidate.discard_indices
-        assert "keep Pair" in candidate.reason
 
 
 # ---------------------------------------------------------------------------

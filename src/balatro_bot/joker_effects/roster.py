@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 from balatro_bot.cards import is_joker_debuffed, joker_key
 from balatro_bot.domain.models.joker import Joker
 from balatro_bot.joker_effects.parsers import _ability
-from balatro_bot.scaling import BLUEPRINT_INCOMPATIBLE
 
 if TYPE_CHECKING:
     from typing import Any
@@ -21,6 +20,18 @@ if TYPE_CHECKING:
     JokerLike = Joker | dict[str, Any]
 
 _CACHE_MAX = 64
+
+# Jokers Blueprint and Brainstorm cannot copy: their effect fires outside the scoring
+# hand (end of round, blind select, passive triggers) or is a passive state, so a copy
+# adds nothing to a hand's score.
+BLUEPRINT_INCOMPATIBLE = frozenset({
+    "j_astronomer", "j_chaos", "j_chicot", "j_cloud_9", "j_credit_card",
+    "j_delayed_grat", "j_drunkard", "j_egg", "j_four_fingers", "j_gift",
+    "j_golden", "j_invisible", "j_juggler", "j_merry_andy", "j_midas_mask",
+    "j_mr_bones", "j_oops", "j_pareidolia", "j_rocket", "j_satellite",
+    "j_shortcut", "j_ring_master", "j_sixth_sense", "j_smeared", "j_splash",
+    "j_to_the_moon", "j_trading", "j_troubadour", "j_turtle_bean",
+})
 
 
 @dataclass(frozen=True)

@@ -72,7 +72,7 @@ Code in `rl/`, run from a separate environment, `.venv-rl` (Python 3.13, PyTorch
 | [Scoring](docs/scoring.md) | Joker pipeline, card, enhancement and edition handling |
 | [Testing](docs/testing.md) | The unit and learning-code suites |
 | [Release notes](docs/release-notes.md) | Changelog |
-| [Glossary](GLOSSARY.md) | The project's terms: milk, chase, finisher, affinity, economy phase, … |
+| [Glossary](GLOSSARY.md) | The project's terms: round search, boss mask, learning run, game source, table, … |
 | [Decisions](docs/adr/) | Why the bot and the simulator setup are built the way they are |
 | [Rule bot archive](archive/rule_bot/) | The retired rule bot, its batches, stats and integration tests |
 

@@ -17,7 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(REPO / "sim" / "jackdaw_adapter"))
 
-from balatro_bot.context import RoundContext  # noqa: E402
+from balatro_bot.domain.policy.round_search import RoundSearch  # noqa: E402
 from balatro_bot.domain.scoring.play_order import play_plan, reorders  # noqa: E402
 from balatro_bot.infrastructure.state_adapter import adapt_state  # noqa: E402
 from fork_view import augment  # noqa: E402
@@ -55,7 +55,7 @@ def bot_state(game) -> dict:
 
 def bot_order(game, cards) -> list[int]:
     """The hand positions ``cards`` in the order the bot would play them."""
-    return RoundContext.from_snapshot(adapt_state(bot_state(game))).search.order(list(cards))
+    return RoundSearch.from_snapshot(adapt_state(bot_state(game))).order(list(cards))
 
 
 def put_in_order(game, cards, step=None) -> tuple[int, ...]:

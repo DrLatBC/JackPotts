@@ -2,31 +2,43 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from balatro_bot.domain.policy.play_padding import pad_with_junk
-from balatro_bot.domain.scoring.kernel import KernelScorer
+from balatro_bot.domain.scoring.base import arm_reduce_hand_levels, flint_halve_hand_levels
 from balatro_bot.domain.scoring.play_order import sort_play_order
 from balatro_bot.domain.scoring.search import HandCandidate, best_hand, enumerate_hands
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from balatro_bot.domain.models.snapshot import Snapshot
 
-    from balatro_bot.strategy import CardProtection, Strategy
+__all__ = ["RoundSearch", "scoring_hand_levels"]
 
-__all__ = ["RoundSearch"]
+
+def scoring_hand_levels(snapshot: Snapshot) -> dict:
+    """The hand levels plays score at this round: The Flint halves them and The Arm
+    lowers them, unless the boss is disabled."""
+    hand_levels = snapshot.hand_levels
+    blind = snapshot.current_blind
+    if not blind.boss_disabled:
+        if blind.name == "The Flint":
+            hand_levels = flint_halve_hand_levels(hand_levels)
+        if blind.name == "The Arm":
+            hand_levels = arm_reduce_hand_levels(hand_levels)
+    return hand_levels
+
+
+def _played_this_round(hand_levels: dict) -> list[str]:
+    return [ht for ht, data in hand_levels.items()
+            if hasattr(data, "get") and data.get("played_this_round", 0) > 0]
 
 
 @dataclass(frozen=True)
 class RoundSearch:
-    """The round's rules for every hand search, play order and junk padding.
+    """The round's rules for every hand search and play order.
 
-    A search names only what differs from the round: other cards, fewer hands
-    or discards, adjusted jokers, a target hand type or an extra excluded type.
-    The one round rule a search can lift is The Mouth's lock (``ignore_mouth``),
-    for when the locked type can't be formed and something must be played.
-    Card positions in results refer to the cards searched (the hand by default).
+    A search may name other cards or fewer hands left; card positions in results
+    refer to the cards searched (the hand by default).
     """
 
     hand_cards: list
@@ -45,123 +57,77 @@ class RoundSearch:
     idol_rank: str | None = None
     idol_suit: str | None = None
     ox_most_played: str | None = None
-    deck_cards: list | None = None
-    hand_affinity: dict[str, float] | None = None
-    strategy: Strategy | None = None
-    scoring_suit: str | None = None
-    debuffed_suit: str | None = None
 
-    def locked_to(self, hand_type: str | None) -> RoundSearch:
-        """This search with The Mouth's hand type in force."""
-        return self if hand_type == self.mouth_hand else replace(self, mouth_hand=hand_type)
+    @classmethod
+    def from_snapshot(cls, snapshot: Snapshot) -> RoundSearch:
+        """The search for the round in ``snapshot`` with only the game's own rules in
+        force: the boss's effect on hand levels, play size and hand types,
+        Cerulean Bell's forced card, and this round's Idol, Ancient Joker and Ox
+        targets. The Mouth holds plays to a type only once the round's first hand is
+        played. A disabled boss sets no rule, and its name is left out so the scorer
+        applies none of its effects either."""
+        blind = snapshot.current_blind
+        boss = "" if blind.boss_disabled else blind.name
+        hand_levels = scoring_hand_levels(snapshot)
+        hand_cards = snapshot.hand_cards
+        played = _played_this_round(hand_levels)
+        forced = None
+        if boss == "Cerulean Bell":
+            forced = next((c for c in hand_cards if c.state.highlight), None)
+        return cls(
+            hand_cards=hand_cards,
+            hand_levels=hand_levels,
+            jokers=snapshot.jokers,
+            joker_limit=snapshot.joker_limit,
+            money=snapshot.money,
+            hands_left=snapshot.round.hands_left,
+            discards_left=snapshot.round.discards_left,
+            min_cards=5 if boss == "The Psychic" else 1,
+            blind_name=boss,
+            mouth_hand=played[0] if boss == "The Mouth" and played else None,
+            forced_card=forced,
+            eye_used=set(played) if boss == "The Eye" else None,
+            ancient_suit=snapshot.round.ancient_suit,
+            idol_rank=snapshot.round.idol_rank,
+            idol_suit=snapshot.round.idol_suit,
+            ox_most_played=snapshot.round.most_played_poker_hand if boss == "The Ox" else None,
+        )
 
-    def _params(
-        self,
-        cards: list | None,
-        hands_left: int | None,
-        discards_left: int | None,
-        jokers: list | None,
-        target: str | None,
-        exclude: Iterable[str] | None,
-        ignore_mouth: bool,
-    ) -> dict:
+    def _params(self, cards: list | None, hands_left: int | None) -> dict:
         hand = self.hand_cards if cards is None else cards
         forced = None
         if self.forced_card is not None:
             # The forced card is matched by identity: it may sit at any position, or be
             # absent, in the cards searched.
             forced = {i for i, c in enumerate(hand) if c is self.forced_card} or None
-        excluded = self.eye_used
-        if exclude:
-            excluded = set(excluded or ()) | set(exclude)
-        if target is not None:
-            required = target
-        else:
-            required = None if ignore_mouth else self.mouth_hand
         return dict(
             hand_cards=hand,
             hand_levels=self.hand_levels,
             min_select=self.min_cards,
-            jokers=self.jokers if jokers is None else jokers,
+            jokers=self.jokers,
             money=self.money,
-            discards_left=self.discards_left if discards_left is None else discards_left,
+            discards_left=self.discards_left,
             hands_left=self.hands_left if hands_left is None else hands_left,
             joker_limit=self.joker_limit,
-            required_hand=required,
+            required_hand=self.mouth_hand,
             required_card_indices=forced,
             ancient_suit=self.ancient_suit,
-            excluded_hands=excluded,
+            excluded_hands=self.eye_used,
             blind_name=self.blind_name,
             ox_most_played=self.ox_most_played,
             idol_rank=self.idol_rank,
             idol_suit=self.idol_suit,
-            hand_affinity=self.hand_affinity,
         )
 
-    def enumerate(
-        self,
-        cards: list | None = None,
-        *,
-        hands_left: int | None = None,
-        discards_left: int | None = None,
-        jokers: list | None = None,
-        target: str | None = None,
-        exclude: Iterable[str] | None = None,
-        ignore_mouth: bool = False,
-    ) -> list[HandCandidate]:
+    def enumerate(self, cards: list | None = None, *,
+                  hands_left: int | None = None) -> list[HandCandidate]:
         """Every allowed play, best first."""
-        return enumerate_hands(**self._params(
-            cards, hands_left, discards_left, jokers, target, exclude, ignore_mouth))
+        return enumerate_hands(**self._params(cards, hands_left))
 
-    def best(
-        self,
-        cards: list | None = None,
-        *,
-        hands_left: int | None = None,
-        discards_left: int | None = None,
-        jokers: list | None = None,
-        target: str | None = None,
-        exclude: Iterable[str] | None = None,
-        ignore_mouth: bool = False,
-    ) -> HandCandidate | None:
+    def best(self, cards: list | None = None, *,
+             hands_left: int | None = None) -> HandCandidate | None:
         """The best allowed play, or None when no play is allowed."""
-        return best_hand(**self._params(
-            cards, hands_left, discards_left, jokers, target, exclude, ignore_mouth))
-
-    def best_totals(
-        self,
-        card_lists: list[list],
-        *,
-        hands_left: int | None = None,
-        discards_left: int | None = None,
-        jokers: list | None = None,
-        target: str | None = None,
-        exclude: Iterable[str] | None = None,
-        ignore_mouth: bool = False,
-    ) -> list[int]:
-        """The best allowed play's total for each card list (0 where none is allowed)."""
-        p = self._params(None, hands_left, discards_left, jokers, target, exclude, ignore_mouth)
-        forced_present = self.forced_card is not None and any(
-            c is self.forced_card for cards in card_lists for c in cards)
-        # The kernel's batch call applies no play limits; with any in force each list
-        # is searched on its own.
-        if (p["min_select"] <= 1 and not p["required_hand"]
-                and not p["excluded_hands"] and not forced_present):
-            scorer = KernelScorer(
-                p["hand_levels"], p["jokers"],
-                money=p["money"], discards_left=p["discards_left"], hands_left=p["hands_left"],
-                joker_limit=p["joker_limit"], ancient_suit=p["ancient_suit"],
-                blind_name=p["blind_name"], ox_most_played=p["ox_most_played"],
-                idol_rank=p["idol_rank"], idol_suit=p["idol_suit"],
-            )
-            return scorer.best_totals(card_lists)
-        totals = []
-        for cards in card_lists:
-            found = self.best(cards, hands_left=p["hands_left"], discards_left=p["discards_left"],
-                              jokers=p["jokers"], target=target, exclude=exclude,
-                              ignore_mouth=ignore_mouth)
-            totals.append(found.total if found else 0)
-        return totals
+        return best_hand(**self._params(cards, hands_left))
 
     def order(self, indices: list[int]) -> list[int]:
         """The order to play the hand cards at ``indices`` in: the one that scores most."""
@@ -171,23 +137,4 @@ class RoundSearch:
             joker_limit=self.joker_limit, ancient_suit=self.ancient_suit,
             blind_name=self.blind_name, ox_most_played=self.ox_most_played,
             idol_rank=self.idol_rank, idol_suit=self.idol_suit,
-        )
-
-    def play(self, indices: list[int], hand_name: str) -> list[int]:
-        """A play of ``indices`` padded with junk and put in play order."""
-        padded = pad_with_junk(
-            indices, self.hand_cards, self.jokers, hand_name, protection=self.card_protection(),
-        )
-        return self.order(padded)
-
-    def card_protection(self) -> CardProtection:
-        """How strongly each card should be kept this round."""
-        return self.strategy.card_protection(
-            jokers=self.jokers,
-            idol_rank=self.idol_rank,
-            idol_suit=self.idol_suit,
-            scoring_suit=self.scoring_suit,
-            debuffed_suit=self.debuffed_suit,
-            discards_left=self.discards_left,
-            heavy_debuff=(self.blind_name == "The Pillar"),
         )
