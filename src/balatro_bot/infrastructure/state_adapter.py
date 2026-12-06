@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from balatro_bot.domain.models.card import card_from_dict
 from balatro_bot.domain.models.hand_level import hand_levels_from_dict
-from balatro_bot.domain.models.joker import joker_from_dict
+from balatro_bot.domain.models.joker import Joker, joker_from_dict
 from balatro_bot.domain.models.snapshot import BlindSnapshot, RoundSnapshot, Snapshot
+from balatro_bot.joker_effects.live_values import current_values
+
+
+def _joker(raw: dict, state: dict) -> Joker:
+    """A joker with its ``value.current``: the one the state carries, else computed from
+    its ability and the state's counters, as the game shows it."""
+    joker = joker_from_dict(raw)
+    if not isinstance(raw, dict) or "current" in (raw.get("value") or {}):
+        return joker
+    return replace(joker, value=replace(joker.value, current=current_values(raw, state)))
 
 
 def adapt_state(state: dict) -> Snapshot:
     """Extract a typed Snapshot from a raw API state dict.
 
-    Pure extraction — no computation, no boss-blind logic.
+    Extraction only, no boss-blind logic; the one computed part is each joker's
+    current values (``joker_effects.live_values``) when the state lacks them.
     """
     # Find the current blind
     current_blind = BlindSnapshot(key="", name="", score=0, status="")
@@ -49,7 +62,7 @@ def adapt_state(state: dict) -> Snapshot:
         current_blind=current_blind,
         hand_cards=[card_from_dict(c) for c in state.get("hand", {}).get("cards", [])],
         hand_levels=hand_levels_from_dict(state.get("hands", {})),
-        jokers=[joker_from_dict(j) for j in state.get("jokers", {}).get("cards", [])],
+        jokers=[_joker(j, state) for j in state.get("jokers", {}).get("cards", [])],
         deck_cards=[card_from_dict(c) for c in state.get("cards", {}).get("cards", [])],
         consumables=[card_from_dict(c) for c in state.get("consumables", {}).get("cards", [])],
         shop_cards=[card_from_dict(c) for c in state.get("shop", {}).get("cards", [])],

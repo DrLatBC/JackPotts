@@ -3,8 +3,8 @@
 The game shows each joker's live numbers in its description
 (``Card:generate_UIBox_ability_table``, card.lua:708-948). Some are stored in
 ``card.ability``; others it computes from game-wide state as it draws the card.
-``enrich_state`` writes the result to each joker's ``value.current``, so the bot
-reads numbers instead of description text. Inputs are the joker's
+``adapt_state`` puts the result in each joker's ``value.current`` (``enrich_state``
+writes it onto a gamestate dict), so the bot reads numbers instead of description text. Inputs are the joker's
 ``value.ability`` and the gamestate's ``counters`` block; line numbers cite
 vanilla card.lua (Steamodded leaves these lines unchanged).
 

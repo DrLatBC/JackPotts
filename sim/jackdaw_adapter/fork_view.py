@@ -2,8 +2,8 @@
 
 Jackdaw serves upstream balatrobot 1.5.2's view. The fork's serializer
 (``src/lua/utils/gamestate.lua`` in DrLatBC/balatrobot) sends more, and the bot
-reads it: card ``value.ability``/``value.rarity``, edition and enhancement
-numbers under ``modifier``, ``round.ancient_suit``/``idol_card``/
+reads it: card ``value.ability``/``value.rarity``/``value.perma_bonus``, edition
+and enhancement numbers under ``modifier``, ``round.ancient_suit``/``idol_card``/
 ``most_played_poker_hand`` and the ``counters`` block. ``augment`` computes them
 from Jackdaw's snapshot (``Game.to_dict()``) the way the fork computes them from
 the live card tables.
@@ -39,7 +39,7 @@ RANK_ENUM = {"10": "T", "Jack": "J", "Queen": "Q", "King": "K", "Ace": "A",
              **{str(n): str(n) for n in range(2, 10)}}
 
 # The fields the fork adds: under each card's value and modifier, under round, and at the top.
-CARD_VALUE_FIELDS = ("ability", "rarity")
+CARD_VALUE_FIELDS = ("ability", "rarity", "perma_bonus")
 MODIFIER_NUMBERS = ("edition_mult", "edition_chips", "edition_x_mult", "enhancement_x_mult")
 ROUND_FIELDS = ("most_played_poker_hand", "ancient_suit", "idol_card")
 TOP_FIELDS = ("counters", "earnings")
@@ -168,6 +168,9 @@ def augment(view: Any, snap: dict | None) -> Any:
             ability = fork_ability(sc, snap)
             if ability:
                 value["ability"] = ability
+            perma_bonus = (sc.get("ability") or {}).get("perma_bonus")
+            if _nonzero(perma_bonus):
+                value["perma_bonus"] = _lua_number(perma_bonus)
             rarity = CENTERS.get(sc.get("center"), {}).get("rarity")
             if rarity is not None:
                 value["rarity"] = rarity

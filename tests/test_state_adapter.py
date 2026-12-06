@@ -1,5 +1,7 @@
 """Tests for the internal state adapter seam."""
 
+import pytest
+
 from balatro_bot.context import RoundContext
 from balatro_bot.infrastructure.state_adapter import adapt_state
 from tests.conftest import card, joker
@@ -59,3 +61,12 @@ def test_round_context_from_snapshot_matches_round_rules():
     assert ctx.round_num == 5
     assert ctx.ancient_suit == "D"
     assert ctx.best is not None
+
+
+def test_adapt_state_computes_joker_current_values_the_state_lacks():
+    steel = {"key": "j_steel_joker", "value": {"ability": {"extra": 0.2, "steel_tally": 3}}}
+    told = {"key": "j_steel_joker", "value": {"ability": {"extra": 0.2, "steel_tally": 3},
+                                              "current": {"xmult": 9.0}}}
+    jokers = adapt_state({"jokers": {"cards": [steel, told]}}).jokers
+    assert jokers[0].value.current == {"xmult": pytest.approx(1.6)}
+    assert jokers[1].value.current == {"xmult": 9.0}
