@@ -17,6 +17,10 @@ dev = ["pytest", "coverage"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# Not fd capture: it swaps the OS handles behind stdin/stdout/stderr between tests, and Tcl
+# keeps its std channels keyed by handle value, so a later tk.Tk() can open a library file
+# under a reused handle, get the stale channel and fail ("Can't find a usable init.tcl").
+addopts = "--capture=sys"
 
 [tool.setuptools.packages.find]
 where = ["src"]
