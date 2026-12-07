@@ -4,7 +4,7 @@
 
 # Our Jackdaw fork's release, which adds the compact reads rl/jackdaw_access.py uses: the PyPI
 # project named "jackdaw" is an unrelated package.
-jackdaw @ https://github.com/DrLatBC/jackdaw-balatro/releases/download/jackpotts-0.2.6.2/jackdaw-0.2.6%2Bjackpotts.2-cp312-abi3-win_amd64.whl#sha256=247fc908bfee96ac9ceb0fb6eb1e1da571d3ce9b96f841e1253502c2ace247af
+jackdaw @ https://github.com/DrLatBC/jackdaw-balatro/releases/download/jackpotts-0.2.6.3/jackdaw-0.2.6%2Bjackpotts.3-cp312-abi3-win_amd64.whl#sha256=1bc16a8cd824bec472c1b4eedc912210f5ab47704d89475f3ce834fe433e3a06
 numpy==2.5.4
 gymnasium==1.4.0
 cloudpickle==3.1.2

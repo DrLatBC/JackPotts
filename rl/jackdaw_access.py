@@ -17,7 +17,7 @@ from jackdaw.core.views import CardView
 from jackdaw.env import balatro_env
 from jackdaw.env.balatro_env import BalatroEnvironment
 
-WRITTEN_FOR = "0.2.6+jackpotts.2"
+WRITTEN_FOR = "0.2.6+jackpotts.3"
 
 
 class JackdawAPIError(RuntimeError):
@@ -33,7 +33,8 @@ def jackdaw_version() -> str:
 
 def engine_version() -> str:
     """The Jackdaw release whose engine is installed. Our fork's builds of it (a ``+`` label)
-    add reads and play the same runs, so saved policies and shards carry the release."""
+    keep its observation and action space, so saved policies and shards carry the release. They
+    play the same runs but for the rule fixes ``docs/installation.md`` lists."""
     return jackdaw_version().split("+")[0]
 
 
