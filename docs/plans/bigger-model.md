@@ -158,7 +158,9 @@ The inputs are in `rl/features.py` (`run_extras`, `live_values`, `shop_cards`) a
 3. Check it on the 5,000 seeds against the teacher.
 4. The 10-hour run from it, with `big160`'s settings.
 
-Result: `inputs-160x3` won 72.82% of the 5,000 seeds against its teacher's 72.88% (-0.06 +/- 0.58 points). The 10-hour run from it is `inputs160`.
+Result: `inputs-160x3` won 72.82% of the 5,000 seeds against its teacher's 72.88% (-0.06 +/- 0.58 points). The 10-hour run from it, `inputs160`, played 84 updates.
+
+Its final check: update 84 won 75.30% of the 5,000 seeds against 72.82% for its start, +2.48 +/- 0.60 points, mean final ante 8.18 against 8.09. The run doesn't separate what the inputs added from what training longer added. Its inputs had the face-down leak of step 7.
 
 ### 6. The rest of the game state
 
@@ -186,6 +188,10 @@ Under The House, The Wheel, The Mark and The Fish the inputs gave the face-down 
 `rl/hidden.py` takes the second way. The piles are counted with the face-down cards, and those discarded face down, back in the draw pile. A play's score is its average over 12 hands drawn from that pile (only face cards under The Mark). A play that includes a face-down card goes in hand order. `rl/tests/test_hidden.py` exchanges a face-down card for another it could be and requires every input to stay the same. A view with face-down cards takes about 6.6 ms instead of 0.6.
 
 `rl.convert` doesn't track cards discarded face down, so its examples count those as known.
+
+### 8. A run with the inputs of steps 6 and 7
+
+`sight160`: 6 hours from `inputs160`'s update 84, with `inputs160`'s other settings. Its final check compares it with that save, both playing with the new inputs and without the leak, so the start is played again instead of reusing its 75.30%.
 
 ## Open questions
 
