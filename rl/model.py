@@ -54,12 +54,17 @@ from rl.text import D_TEXT, table as text_table
 from rl.features import (
     CONSUMABLE,
     D_CARD_EXTRA,
+    D_HAND_SIGHT,
+    D_ITEM,
     D_JOKER_EXTRA,
     D_LIVE,
     D_PLAY,
     D_ROUND,
     D_RUN_EXTRA,
     D_SHOP_CARD,
+    D_SIGHT,
+    EDITIONS,
+    ENHANCEMENTS,
     ENTITY_LIST,
     ENTITY_SLOT,
     ENTITY_TYPES,
@@ -68,7 +73,10 @@ from rl.features import (
     HAND_TYPES,
     JOKER,
     PACK,
+    RANKS,
+    SEALS,
     SHOP,
+    SUITS,
 )
 
 VALUE_SCALE = 8.0
@@ -80,10 +88,10 @@ D_BEST = 5 + len(HAND_TYPES)
 playing, discarding and the rest knows what a play scores: whether the kernel scored any, the
 best one's log total and its log over the chips still needed, whether it clears the blind,
 the share of plays that do, and the best one's hand type (one column per ``HAND_TYPES``)."""
-D_RUN = D_GLOBAL + D_ROUND + D_GLOB_EXTRA + D_RUN_EXTRA + D_BEST
+D_RUN = D_GLOBAL + D_ROUND + D_GLOB_EXTRA + D_RUN_EXTRA + D_BEST + D_SIGHT
 """The run token's input: the observation's global row, the round columns, the draw pile and
 this ante's boss (``rl.features.deck_facts``, ``upcoming_boss``), the tags, pack picks, The
-Fool's card and Orbital Tags' hands (``run_extras``), then the best plays."""
+Fool's card and Orbital Tags' hands (``run_extras``), the best plays, then ``run_sight``."""
 PLAY, DISCARD = int(ActionType.PlayHand), int(ActionType.Discard)
 USE, PICK = int(ActionType.UseConsumable), int(ActionType.PickPackCard)
 
@@ -92,7 +100,9 @@ USE, PICK = int(ActionType.UseConsumable), int(ActionType.PickPackCard)
 # targets) and for shop items (card, voucher or booster).
 # Every token then ends with what jokers make of a playing card (hand and pack cards), a
 # joker's target (held jokers), a joker's or Temperance's live values, a shop playing
-# card's face and whether a hand card is in the best play, each zero elsewhere: columns
+# card's face, whether a hand card is in the best play, is forced and was played this ante,
+# the edition and stickers of a consumable or a pack's joker, and the target of a joker in
+# the shop or a pack, each zero elsewhere: columns
 # added after the first saves, so they sit last, in the order they were added, and a
 # saved network takes them with zero weights.
 _WIDTHS = (D_PLAYING_CARD, D_JOKER, D_CONSUMABLE + 3, D_SHOP + 3, D_PLAYING_CARD + 3)
@@ -102,7 +112,14 @@ JOKER_EXTRA_AT = CARD_EXTRA_AT + D_CARD_EXTRA
 LIVE_AT = JOKER_EXTRA_AT + D_JOKER_EXTRA
 SHOP_CARD_AT = LIVE_AT + D_LIVE
 BEST_PLAY_AT = SHOP_CARD_AT + D_SHOP_CARD
-D_TOKEN = BEST_PLAY_AT + 1
+HAND_SIGHT_AT = BEST_PLAY_AT + 1
+ITEM_AT = HAND_SIGHT_AT + D_HAND_SIGHT
+AIM_AT = ITEM_AT + D_ITEM
+D_TOKEN = AIM_AT + D_JOKER_EXTRA
+_SPECIAL_SIZES = (len(RANKS) + 2, len(SUITS) + 1, len(ENHANCEMENTS) + 1, len(EDITIONS) + 2, len(SEALS) + 1)
+D_SPECIAL_IN = sum(_SPECIAL_SIZES) + 3
+"""Per card in the draw or discard pile that isn't plain (``rl.features.D_SPECIAL``), as the
+network reads it: its first five numbers one-hot, the log of its bonus chips, then the last two."""
 D_PLAY_IN = 7
 """Per play the card head reads (``play_inputs``): log chips, log mult, log total, log of
 total over the chips still needed, whether it clears the blind, scoring cards / 5, and
@@ -203,21 +220,26 @@ class Prepared:
                 self.feat[at, LIVE_AT:SHOP_CARD_AT] = a[name + "_live"]
             if li == HAND:
                 self.feat[at, BEST_PLAY_AT] = (best_cards[example] >> within) & 1
+                self.feat[at, HAND_SIGHT_AT:ITEM_AT] = a["hand_sight"]
                 self.card_bits = _bits(a["card_mask"], example, within, n)
                 self.plain_bits = _bits(rows[:, HAND_EDITION] == 0, example, within, n)
                 self.best_bits = _bits(rows[:, BEST_HAND] > 0.5, example, within, n)
             elif li == CONSUMABLE:
                 extra = a["cons_extra"]
                 self.feat[at, lo + D_CONSUMABLE:lo + D_CONSUMABLE + 3] = extra / (1, 5, 5)
+                self.feat[at, ITEM_AT:AIM_AT] = a["cons_item"]
             elif li == SHOP:
                 s = splits[example]
                 part = (within >= s[:, 0]).astype(np.int64) + (within >= s[:, 0] + s[:, 1])
                 self.feat[at, lo + D_SHOP + part] = 1.0
                 self.feat[at, SHOP_CARD_AT:BEST_PLAY_AT] = a["shop_card"]
+                self.feat[at, AIM_AT:] = a["shop_aim"]
             elif li == PACK:
                 extra = a["pack_extra"]
                 self.cats[at, 1] = extra[:, 0]
                 self.feat[at, lo + D_PLAYING_CARD:lo + D_PLAYING_CARD + 3] = extra[:, 1:] / (1, 5, 5)
+                self.feat[at, ITEM_AT:AIM_AT] = a["pack_item"]
+                self.feat[at, AIM_AT:] = a["pack_aim"]
         self.part_at = np.concatenate(
             [np.zeros((n, 1), np.int64), splits[:, :1], splits[:, :1] + splits[:, 1:2]], 1
         )
@@ -256,13 +278,25 @@ class Prepared:
         out = {
             "glob": np.concatenate([self.ex["glob"][idx], self.ex["round"][idx],
                                     self.ex["glob_extra"][idx], self.ex["run_extra"][idx],
-                                    self.best[idx]], 1),
+                                    self.best[idx], self.ex["run_sight"][idx]], 1),
+            "special": self.special_cards(idx),
             "feat": self.feat[at],
             "cats": self.cats[at].astype(np.int64),
             "pad": ~real,
             "type_mask": self.ex["type_mask"][idx],
         }
         return {k: torch.from_numpy(v).to(device) for k, v in out.items()}
+
+    def special_cards(self, idx: np.ndarray) -> np.ndarray:
+        """(examples, cards, D_SPECIAL): each example's cards in the draw and discard piles that
+        aren't plain, all zeros past its last."""
+        start = self.ex.start["special"]
+        lens = start[idx + 1] - start[idx]
+        pos = np.arange(int(lens.max()))[None, :]
+        real = pos < lens[:, None]
+        out = np.zeros((*real.shape, self.ex["special"].shape[1]), np.int64)
+        out[real] = self.ex["special"][(start[idx][:, None] + pos)[real]]
+        return out
 
     def entity_base(self, idx: np.ndarray, types: np.ndarray) -> np.ndarray:
         """The token position of item 0 for each example's action type."""
@@ -363,7 +397,10 @@ class Policy(nn.Module):
         self.text_in = nn.Linear(D_TEXT, width, bias=False)
         self.hand_embed = nn.Embedding(len(HAND_TYPES) + 1, width, padding_idx=0)
         self.play_in = nn.Linear(D_PLAY_IN, width, bias=False)
-        for added in (self.text_in.weight, self.hand_embed.weight, self.play_in.weight):
+        self.special_in = nn.Sequential(nn.Linear(D_SPECIAL_IN, width), nn.ReLU(),
+                                        nn.Linear(width, width, bias=False))
+        for added in (self.text_in.weight, self.hand_embed.weight, self.play_in.weight,
+                      self.special_in[2].weight):
             nn.init.zeros_(added)
 
     @property
@@ -375,10 +412,21 @@ class Policy(nn.Module):
         x = self.token_in(t["feat"]) + self.text_in(self.text[t["cats"][..., 1]])
         for column, embed in enumerate(self.embed):
             x = x + embed(t["cats"][..., column])
-        x = torch.cat([self.run_in(t["glob"])[:, None, :], x], 1)
+        run = self.run_in(t["glob"]) + self.pile(t["special"])
+        x = torch.cat([run[:, None, :], x], 1)
         pad = torch.cat([torch.zeros_like(t["pad"][:, :1]), t["pad"]], 1)
         x = self.norm(self.encoder(x, src_key_padding_mask=pad))
         return x[:, 0], x[:, 1:]
+
+    def pile(self, cards: torch.Tensor) -> torch.Tensor:
+        """The sum of what each special card of the draw and discard piles adds to the run
+        token (``cards``: ``Prepared.special_cards``). Each is read whole, so a Steel King
+        differs from a Steel card and a King."""
+        real = cards.any(-1, keepdim=True)
+        faces = [nn.functional.one_hot(cards[..., k], size) for k, size in enumerate(_SPECIAL_SIZES)]
+        bonus = torch.log1p(cards[..., 5:6].float()) / 5
+        x = torch.cat([torch.cat(faces, -1).float(), bonus, cards[..., 6:].float()], -1)
+        return (self.special_in(x) * real).sum(1) / 4
 
     def value(self, run: torch.Tensor) -> torch.Tensor:
         """The points the rest of the game is expected to bring, divided by
@@ -427,7 +475,7 @@ def _pad_columns(t: torch.Tensor, width: int) -> torch.Tensor:
     return torch.cat([t, t.new_zeros(*t.shape[:-1], width - t.shape[-1])], -1)
 
 
-ADDED = ("text", "text_in.", "hand_embed.", "play_in.")
+ADDED = ("text", "text_in.", "hand_embed.", "play_in.", "special_in.")
 """State keys a network saved before them lacks; they keep their zero start (``text`` is
 read from ``rl.text``)."""
 

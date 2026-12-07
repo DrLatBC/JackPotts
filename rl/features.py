@@ -23,7 +23,7 @@ from jackdaw.env.action_space import (
 from jackdaw.env.game_interface import GameState
 from jackdaw.env.observation import NUM_CENTER_KEYS, Observation, center_key_id
 
-from rl.jackdaw_access import env_view, last_copied, orbital_hands, pack_picks, played_this_round
+from rl.jackdaw_access import env_view, pack_picks, played_this_round
 
 LEGALITY = "vanilla"
 MAX_FREE_MOVES = DEFAULT_MAX_FREE_MOVES
@@ -90,6 +90,30 @@ now (``rl.scoring.Reading.shown``), scaled by ``live_values``."""
 D_SHOP_CARD = len(RANKS) + len(SUITS) + len(SEALS)
 """Per shop item that is a playing card: its rank, suit and seal (zeros for a Stone Card's
 rank and suit). Its enhancement is its item id, its edition is in the shop row."""
+
+DECKS: tuple[str, ...] = tuple(sorted(k for k, v in load("centers").items() if v.get("set") == "Back"))
+STAKES = 8
+VOUCHERS: tuple[str, ...] = tuple(sorted(k for k, v in load("centers").items() if v.get("set") == "Voucher"))
+D_SIGHT = len(HAND_TYPES) + len(BOSS_KEYS) + len(DECKS) + STAKES + len(VOUCHERS) + 12
+"""Per decision: the poker hand most played when the last boss was beaten (The Ox's; one column
+per ``HAND_TYPES``), how often each boss has appeared / 3, the deck, the stake, the unbought
+voucher a shop has shown for this ante (one column per ``VOUCHERS``), then the logs of the hands
+played and discards left unused this run (what the Handy and Garbage Tags pay), the hand size Ectoplasm
+takes next / 5, the Small and the Big Blind's targets until they are beaten or skipped, whether
+the run is won, the boss was rerolled this ante and Gros Michel is extinct, the tag packs
+waiting to open / 2, a round's hands and discards before a boss's effect (/ 10), and the log of
+what cashing out pays."""
+D_HAND_SIGHT = 2
+"""Per hand card: whether Cerulean Bell forces it, and whether it was played this ante (The
+Pillar debuffs those)."""
+D_ITEM = len(EDITIONS) + 4
+"""Per held consumable or pack item that isn't a playing card: its edition (``EDITIONS``, then
+Negative) and whether it is Eternal, Perishable or Rental."""
+D_SPECIAL = 8
+"""Per card in the draw or discard pile that isn't plain, or that The Pillar will debuff: rank
+(2 to 14) and suit (``SUITS`` index + 1), 0 for a Stone Card, enhancement, edition and seal
+(index + 1 in their lists, edition 4 Negative), bonus chips, whether it was played this ante
+(while The Pillar is this ante's boss) and whether it is in the discard pile."""
 
 # Action types that point at one item, with the list they index.
 ENTITY_TYPES: tuple[int, ...] = (
@@ -166,6 +190,20 @@ class View:
     """(n_pack, D_LIVE): the same for an opened pack's jokers and Temperance."""
     shop_card: np.ndarray | None = None
     """(n_shop, D_SHOP_CARD): the shop's playing cards (0 for other items)."""
+    run_sight: np.ndarray | None = None
+    """(D_SIGHT,): facts of the run a player knows that the observation leaves out."""
+    hand_sight: np.ndarray | None = None
+    """(n_hand, D_HAND_SIGHT): forced and already played cards."""
+    cons_item: np.ndarray | None = None
+    """(n_consumables, D_ITEM): each consumable's edition."""
+    pack_item: np.ndarray | None = None
+    """(n_pack, D_ITEM): the editions and stickers of an opened pack's jokers and consumables."""
+    shop_aim: np.ndarray | None = None
+    """(n_shop, D_JOKER_EXTRA): the round's target of each joker on sale."""
+    pack_aim: np.ndarray | None = None
+    """(n_pack, D_JOKER_EXTRA): the same for an opened pack's jokers."""
+    special: np.ndarray | None = None
+    """(n_special, D_SPECIAL): the draw and discard piles' cards that aren't plain."""
 
 
 def view_of(game, free: bool = True) -> View:
@@ -198,8 +236,8 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
     jokers = reading.jokers
     held = {j.key for j in jokers if not j.debuff}
     play_legal = bool(mask.type_mask[ActionType.PlayHand])
-    snap = reading.snap if play_legal or held & TARGET_JOKERS else None
-    aims = round_targets(snap)
+    sight = bot["sight"]
+    aims = round_targets(sight["targets"])
     hand = card_extras((bot.get("hand") or {}).get("cards") or [], held, aims)
     pack = card_extras((bot.get("pack") or {}).get("cards") or [], held, aims)
     if len(hand) != obs.hand_cards.shape[0] or len(pack) != n_pack:
@@ -215,11 +253,72 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
                 cons_live=live_values(reading, "consumables", n_cons),
                 shop_live=live_values(reading, "shop", obs.shop_cards.shape[0]),
                 pack_live=live_values(reading, "pack", n_pack),
-                shop_card=shop_cards(bot, obs.shop_cards.shape[0]))
+                shop_card=shop_cards(bot, obs.shop_cards.shape[0]),
+                run_sight=run_sight(bot),
+                hand_sight=np.array(sight["hand"], np.float32).reshape(-1, D_HAND_SIGHT),
+                cons_item=item_extras(_area(bot, "consumables"), n_cons),
+                pack_item=item_extras(_area(bot, "pack"), n_pack),
+                shop_aim=aims_on_offer(reading, "shop", aims, obs.shop_cards.shape[0]),
+                pack_aim=aims_on_offer(reading, "pack", aims, n_pack),
+                special=np.array(sight["special"], np.int16).reshape(-1, D_SPECIAL))
 
 
 def _area(bot: dict, name: str) -> list[dict]:
     return (bot.get(name) or {}).get("cards") or []
+
+
+def _log(x: float) -> float:
+    return float(np.log1p(max(float(x), 0.0))) / 10.0
+
+
+def run_sight(bot: dict) -> np.ndarray:
+    """The ``D_SIGHT`` columns."""
+    sight = bot["sight"]
+    parts = [np.zeros(len(HAND_TYPES)), np.zeros(len(BOSS_KEYS)), np.zeros(len(DECKS)), np.zeros(STAKES),
+             np.zeros(len(VOUCHERS))]
+    hand, bosses, deck, stake, voucher = parts
+    hand[HAND_TYPES.index(sight["most_played"])] = 1.0
+    for key, n in dict(sight["bosses_used"]).items():
+        if key in _BOSS_AT:
+            bosses[_BOSS_AT[key]] = n / 3.0
+    if sight["back"] in DECKS:
+        deck[DECKS.index(sight["back"])] = 1.0
+    if 1 <= sight["stake"] <= STAKES:
+        stake[int(sight["stake"]) - 1] = 1.0
+    if sight["voucher"] is not None:
+        voucher[VOUCHERS.index(sight["voucher"])] = 1.0
+    blinds = bot.get("blinds") or {}
+    targets = [float(np.log10(max(float(b.get("score") or 1), 1.0))) / 10.0
+               if b.get("status") in ("SELECT", "UPCOMING", "CURRENT") else 0.0
+               for b in (blinds.get("small") or {}, blinds.get("big") or {})]
+    facts = [_log(sight["hands_played"]), _log(sight["unused_discards"]), sight["ecto_minus"] / 5.0, *targets,
+             bool(bot.get("won")), sight["boss_rerolled"], sight["gros_michel_extinct"],
+             sight["queued_packs"] / 2.0, sight["hands"] / 10.0, sight["discards"] / 10.0, _log(sight["cashout"])]
+    return np.concatenate([*parts, np.array(facts, np.float64)]).astype(np.float32)
+
+
+def item_extras(cards: list[dict], n: int) -> np.ndarray:
+    """``D_ITEM`` columns for ``n`` rows, whose first are the bot view's ``cards``; zeros for
+    playing cards, whose rows show their edition."""
+    out = np.zeros((n, D_ITEM), np.float32)
+    for i, c in enumerate(cards):
+        mod = c.get("modifier")
+        if not isinstance(mod, dict) or c.get("set") in ("DEFAULT", "ENHANCED"):
+            continue
+        if mod.get("edition"):
+            out[i, (*EDITIONS, "NEGATIVE").index(mod["edition"])] = 1.0
+        for k, sticker in enumerate(("eternal", "perishable", "rental")):
+            out[i, len(EDITIONS) + 1 + k] = bool(mod.get(sticker))
+    return out
+
+
+def aims_on_offer(reading, area: str, targets: dict, n: int) -> np.ndarray:
+    """``joker_extras`` for ``n`` rows, whose first are the cards of the bot view's ``area``."""
+    out = np.zeros((n, D_JOKER_EXTRA), np.float32)
+    if any(c.get("key") in AIMING_JOKERS for c in _area(reading.bot, area)):
+        rows = joker_extras(getattr(reading, area), targets)
+        out[:len(rows)] = rows
+    return out
 
 
 def run_extras(game, bot: dict) -> np.ndarray:
@@ -235,7 +334,7 @@ def run_extras(game, bot: dict) -> np.ndarray:
             if tag == "tag_orbital" and bot.get("state") == "BLIND_SELECT":
                 orbital.append((k, name.capitalize()))
     if orbital:
-        hands = orbital_hands(game)
+        hands = bot["sight"]["orbital"]
         for k, slot in orbital:
             at = 3 * n + 1 + len(COPIED) + k * len(HAND_TYPES)
             out[at + HAND_TYPES.index(hands[slot])] = 1.0
@@ -244,7 +343,7 @@ def run_extras(game, bot: dict) -> np.ndarray:
     if _area(bot, "pack"):
         out[3 * n] = pack_picks(game) / 2.0
     if any(c.get("key") == "c_fool" for name in ("consumables", "shop", "pack") for c in _area(bot, name)):
-        copied = last_copied(game)
+        copied = bot["sight"]["last_tarot_planet"]
         if copied in COPIED:
             out[3 * n + 1 + COPIED.index(copied)] = 1.0
     return out
@@ -288,17 +387,16 @@ def _play_types() -> np.ndarray:
                     np.float32)
 
 
-TARGET_JOKERS = frozenset({"j_idol", "j_mail", "j_ancient", "j_castle"})
+AIMING_JOKERS = frozenset({"j_idol", "j_mail", "j_ancient", "j_castle", "j_todo_list"})
+"""The jokers whose effect names a card, rank, suit or poker hand that changes by round."""
 
 
-def round_targets(snap: dict | None) -> dict:
-    """This round's joker targets from a game snapshot: ``idol`` (rank, suit), ``mail``
-    (rank), ``ancient`` and ``castle`` (suit)."""
-    cr = (snap or {}).get("current_round") or {}
-    idol, mail = cr.get("idol_card") or {}, cr.get("mail_card") or {}
-    return {"idol": (idol.get("rank"), idol.get("suit")), "mail": mail.get("rank"),
-            "ancient": (cr.get("ancient_card") or {}).get("suit"),
-            "castle": (cr.get("castle_card") or {}).get("suit")}
+def round_targets(cards: dict) -> dict:
+    """This round's joker targets from the bot view's ``sight.targets``: ``idol`` (rank, suit),
+    ``mail`` (rank), ``ancient`` and ``castle`` (suit)."""
+    return {"idol": (cards["idol_card"]["rank"], cards["idol_card"]["suit"]),
+            "mail": cards["mail_card"]["rank"], "ancient": cards["ancient_card"]["suit"],
+            "castle": cards["castle_card"]["suit"]}
 
 
 def counted_suits(suit: str | None, enhancement: str | None, held: set[str]) -> set[str]:

@@ -15,7 +15,7 @@ from jackdaw.env.action_space import ActionType
 
 from rl import dataset
 from rl.features import (
-    BOSS_KEYS, COPIED, D_CARD_EXTRA, D_RUN_EXTRA, ENHANCEMENTS, EDITIONS, HAND_TYPES, LIVE_VALUES,
+    BOSS_KEYS, COPIED, D_CARD_EXTRA, D_RUN_EXTRA, D_SIGHT, ENHANCEMENTS, EDITIONS, HAND_TYPES, LIVE_VALUES,
     RANKS, SEALS, SUITS, TAGS, shop_cards, view_of,
 )
 from rl.scoring import COUNTING, FORMULAS, Reading
@@ -367,7 +367,7 @@ def test_the_run_token_and_hand_cards_carry_the_best_play():
     hand = prep.tok_start[1] + np.arange(5)
     assert prep.feat[hand, BEST_PLAY_AT].tolist() == [1, 1, 0, 0, 0]
     glob = prep.tokens(np.array([1]))["glob"][0].numpy()
-    assert glob.shape == (D_RUN,) and np.array_equal(glob[-D_BEST:], prep.best[1])
+    assert glob.shape == (D_RUN,) and np.array_equal(glob[-D_BEST - D_SIGHT:-D_SIGHT], prep.best[1])
 
 
 def test_best_plays_matches_a_plain_count():
@@ -391,12 +391,19 @@ def test_best_plays_matches_a_plain_count():
 
 
 def test_shards_without_the_later_inputs_read_them_as_zeros(shard):
-    later = ("run_extra", "joker_live", "cons_live", "shop_live", "pack_live", "shop_card")
+    later = ("run_extra", "joker_live", "cons_live", "shop_live", "pack_live", "shop_card", "run_sight",
+             "hand_sight", "cons_item", "pack_item", "shop_aim", "pack_aim")
     ex = dataset.Examples({k: v for k, v in shard.arrays.items()
                            if k not in later and k.removesuffix("_n") not in later})
     for name in later:
         assert ex[name].shape == shard[name].shape and not ex[name].any()
-    assert shard["run_extra"].any() and shard["joker_live"].any()
+    assert shard["run_extra"].any() and shard["joker_live"].any() and shard["run_sight"].any()
+
+
+def test_a_shard_without_special_cards_has_none(shard):
+    ex = dataset.Examples({k: v for k, v in shard.arrays.items() if k not in ("special", "special_n")})
+    assert len(shard["special"]) and len(ex["special"]) == 0
+    assert Prepared(ex).tokens(np.arange(8))["special"].shape[:2] == (8, 0)
 
 
 def test_a_network_saved_without_the_later_inputs_plays_as_it_did(shard):
@@ -404,14 +411,15 @@ def test_a_network_saved_without_the_later_inputs_plays_as_it_did(shard):
     torch.manual_seed(0)
     model = Policy(width=32, layers=1).eval()
     saved = model.state_dict()
-    saved["run_in.0.weight"] = saved["run_in.0.weight"][:, :D_RUN - D_BEST - D_RUN_EXTRA].clone()
+    saved["run_in.0.weight"] = saved["run_in.0.weight"][:, :D_RUN - D_SIGHT - D_BEST - D_RUN_EXTRA].clone()
     saved["token_in.weight"] = saved["token_in.weight"][:, :LIVE_AT].clone()
     model.load_state_dict(widen_inputs(saved))
     seen = Prepared(shard)
     blind = copy.copy(seen)
     blind.feat, blind.best = seen.feat.copy(), np.zeros_like(seen.best)
     blind.feat[:, LIVE_AT:] = 0.0
-    blind.ex = dataset.Examples({**shard.arrays, "run_extra": np.zeros_like(shard["run_extra"])})
+    blind.ex = dataset.Examples({**shard.arrays, "run_extra": np.zeros_like(shard["run_extra"]),
+                                 "run_sight": np.zeros_like(shard["run_sight"])})
     idx = np.arange(min(seen.n, 400))
     moves, logp, _ = act(model, seen, idx)
     same, logp_blind, _ = act(model, blind, idx)

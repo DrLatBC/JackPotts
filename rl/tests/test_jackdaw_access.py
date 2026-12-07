@@ -71,7 +71,15 @@ def test_the_compact_reads_say_what_the_full_ones_do():
     tally = pile.pop("tally")
     for hand in full["hands"].values():
         hand.pop("example")
+    sight = small.pop("sight")
     assert small == full
+    snap = game.to_dict()
+    assert sight["hands_played"] == snap["game"]["hands_played"]
+    assert sight["most_played"] == snap["current_round"]["most_played_poker_hand"]
+    assert sight["targets"]["idol_card"]["suit"] == snap["current_round"]["idol_card"]["suit"]
+    upgraded = [c for pile in ("deck", "discard") for c in snap["areas"][pile]
+                if c["center"] != "c_base" or c["edition"] or c["seal"] or c["ability"]["perma_bonus"]]
+    assert len(sight["special"]) == len(upgraded) > 0
 
     suit = dict(zip("SHCD", SUITS))
     rank = dict(zip("23456789TJQKA", RANKS))
@@ -90,6 +98,7 @@ def test_the_compact_reads_say_what_the_full_ones_do():
     whole, part = bot_state(game), augment(ja.compact_view(game), ja.scoring_snapshot(game))
     for state in (whole, part):
         state.pop("cards")
+        state.pop("sight", None)
         for hand in state["hands"].values():
             hand.pop("example", None)
     assert part == whole

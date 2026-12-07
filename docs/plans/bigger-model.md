@@ -158,6 +158,20 @@ The inputs are in `rl/features.py` (`run_extras`, `live_values`, `shop_cards`) a
 3. Check it on the 5,000 seeds against the teacher.
 4. The 10-hour run from it, with `big160`'s settings.
 
+### 6. The rest of the game state
+
+Every field of 995 real game states was changed one at a time, and the changes that left the network's inputs the same were listed. What a player knows and the model didn't is now in `rl/features.py` (`run_sight`, `item_extras`, `aims_on_offer`) and `rl/model.py` (`Policy.pile`):
+
+- each upgraded card in the draw and discard piles as a whole card: rank, suit, enhancement, edition, seal, bonus chips, and for The Pillar whether it was played this ante (8.7 such cards per decision over 60 games of `big160-u13`)
+- the edition and stickers of a joker in a pack, and a Negative consumable
+- the target of a joker in the shop or a pack (The Idol, To Do List and the like)
+- Cerulean Bell's forced card and the hand cards played this ante
+- The Ox's hand, the Handy and Garbage Tags' payouts, Ectoplasm's next cost, the Small and Big Blind's targets, a round's hands and discards before a boss's effect, the cash-out, the voucher a shop has shown, bosses faced, whether the boss was rerolled, Gros Michel extinct, tag packs waiting, the run won, deck and stake
+
+`rl/tests/test_sight.py` repeats the survey on built states. A field no input shows fails it unless the test lists why it needn't be seen. "Seen" means the inputs change, not that the network has learned to use it.
+
+Saved policies load with zero weights on these inputs and play the same moves (100 games each of `big160-u13` and `u98-160x3`). A teacher that can't see them can't show a student how to use them, so learning them is up to PPO, from the step 5 run's last save or from a student of it.
+
 ## Open questions
 
 1. **Which games to record:**

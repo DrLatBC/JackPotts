@@ -17,7 +17,7 @@ from jackdaw.core.views import CardView
 from jackdaw.env import balatro_env
 from jackdaw.env.balatro_env import BalatroEnvironment
 
-WRITTEN_FOR = "0.2.6+jackpotts.1"
+WRITTEN_FOR = "0.2.6+jackpotts.2"
 
 
 class JackdawAPIError(RuntimeError):
@@ -77,14 +77,15 @@ def snapshot(game) -> dict:
 
 def compact_view(game) -> dict:
     """``game.bot_view()`` with the draw pile counted (``cards.tally``) instead of listed
-    and without the hands' examples (the fork's read)."""
+    and without the hands' examples, plus ``sight``: what a player can see or work out that
+    the view leaves out (the fork's read)."""
     return json.loads(_get(_get(game, "_g", "Game._g"), "bot_view_compact",
                            "Game._g.bot_view_compact")())
 
 
 def scoring_snapshot(game) -> dict:
-    """The sections and card fields of ``game.to_dict()`` that ``fork_view.augment`` and
-    ``rl.features.round_targets`` read (the fork's read)."""
+    """The sections and card fields of ``game.to_dict()`` that ``fork_view.augment`` reads
+    (the fork's read)."""
     text = _get(_get(game, "_g", "Game._g"), "scoring_snapshot", "Game._g.scoring_snapshot")()
     return json.loads(text, object_hook=_special_float)
 
@@ -111,19 +112,6 @@ def pack_picks(game) -> float:
     """How many more cards may be taken from the opened pack; 0 when none is open."""
     pack = _get(game, "_view", "Game._view")("pack")
     return float(pack["choices_remaining"]) if pack else 0.0
-
-
-def last_copied(game) -> str | None:
-    """The Tarot or Planet card The Fool would copy now. Reads the whole snapshot, the only
-    place Jackdaw shows it."""
-    return snapshot(game)["game"]["last_tarot_planet"]
-
-
-def orbital_hands(game) -> dict[str, str]:
-    """The poker hand an Orbital Tag from this ante's ``"Small"`` and ``"Big"`` blind levels
-    up. Reads the whole snapshot, as ``last_copied``."""
-    snap = snapshot(game)
-    return snap["game"]["orbital_choices"].get(str(int(snap["round_resets"]["ante"])), {})
 
 
 def ends_on_win(env: BalatroEnvironment) -> bool:
