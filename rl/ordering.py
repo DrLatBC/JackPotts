@@ -39,13 +39,16 @@ ORDER_EDITIONS = frozenset(k[2:] for k, c in _CENTERS.items()
 
 
 def order_can_change(game, cards, reading=None) -> bool:
-    """Whether the bot's rule might play ``cards`` in other than hand order. ``reading``
+    """Whether the bot's rule might play ``cards`` in other than hand order. With a face-down
+    card among them it doesn't: the best order would come from the card's face. ``reading``
     (``rl.scoring.Reading``) holds the game's reads already made at this decision point."""
     if len(cards) < 2:
         return False
+    hand = (reading or game).hand
+    if any(hand[c].face_down for c in cards):
+        return False
     if any(j.key in ORDER_JOKERS for j in (reading or game).jokers):
         return True
-    hand = (reading or game).hand
     return any(hand[c].key in ORDER_CARDS or hand[c].edition in ORDER_EDITIONS for c in cards)
 
 

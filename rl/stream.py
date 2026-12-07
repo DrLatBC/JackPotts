@@ -32,14 +32,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sim" / "jackdaw_ad
 from jackdaw.bridge import DivergenceError, LiveAdapter, LiveBackend, RPCError
 from jackdaw.core import IllegalActionError, NotPortedError, random_seed
 from jackdaw.engine import actions as A
+from jackdaw.engine.actions import GamePhase
 from jackdaw.engine.data import load as game_table
 from jackdaw.env.action_space import FREE_ACTION_TYPES, ActionType, factored_to_engine_action
 
 from rl import dataset, legal
 from rl.features import CONSUMABLE, ENTITY_LIST, HAND, JOKER, MAX_FREE_MOVES, PACK, SHOP, View, view_from
+from rl.hidden import after_move
 from rl.jackdaw_access import env_view
 from rl.model import Prepared, load_model, weigh
 from rl.ordering import put_in_order
+from rl.scoring import Reading
 from rl.table import final_ante
 from balatro_bot import jobs  # noqa: E402
 from fork_view import strip  # noqa: E402
@@ -54,8 +57,9 @@ MAX_ERRORS = 3
 RECENT = 10
 
 
-def view(game, free: bool) -> View:
-    return view_from(game, *env_view(game, LEGALITY, free))
+def view(game, free: bool, unseen: frozenset[int] = frozenset()) -> View:
+    """``unseen``: the cards discarded face down this round (``rl.hidden.after_move``)."""
+    return view_from(game, *env_view(game, LEGALITY, free), Reading(game, unseen))
 
 
 def describe(action) -> str:
@@ -187,6 +191,7 @@ class Player:
         self.deck, self.stake, self.delay = deck, stake, delay
         self.seeds = iter(seeds) if seeds is not None else None
         self.model = None
+        self.unseen: frozenset[int] = frozenset()
         self.checkpoint = ""
         self.updates: int | None = None
         self.first_updates: int | None = None
@@ -236,7 +241,7 @@ class Player:
     def pick(self, free: bool, refused: set) -> object:
         """The model's move, with what it weighed written for the overlay before the
         move is made."""
-        v = legal.without(view(self.adapter.game, free), refused)
+        v = legal.without(view(self.adapter.game, free, self.unseen), refused)
         if not v.mask.type_mask.any():
             return None
         w = weigh(self.model, Prepared(dataset.examples_of([v])))
@@ -256,7 +261,11 @@ class Player:
         action = factored_to_engine_action(factored, game)
         if isinstance(action, A.PlayHand):
             action = A.PlayHand(put_in_order(game, action.card_indices, step=self.adapter.step))
+        discarded = action.card_indices if isinstance(action, A.Discard) else ()
+        hand = game.hand
         self.adapter.step(action)
+        self.unseen = after_move(self.unseen, discarded, hand,
+                                 self.adapter.game.phase is GamePhase.SELECTING_HAND)
         self.write_now(last=describe(action), **self.game_numbers())
 
     def game_numbers(self) -> dict:
@@ -269,6 +278,7 @@ class Player:
 
     def play_game(self) -> dict:
         self.load()
+        self.unseen = frozenset()
         seed = next(self.seeds) if self.seeds is not None else random_seed()
         self.now = {"seed": seed, "deck": self.deck, "stake": self.stake, "steps": 0, "last": "",
                     "hands played": 0, "discards": 0, "history": []}

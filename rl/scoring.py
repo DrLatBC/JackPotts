@@ -11,7 +11,8 @@ from __future__ import annotations
 
 from functools import cached_property
 
-from rl.jackdaw_access import cards, compact_view, scoring_snapshot
+from rl import hidden
+from rl.jackdaw_access import cards, compact_view, scoring_snapshot, snapshot
 from rl.ordering import REPO  # noqa: F401  (puts src and the fork view on the path)
 
 from balatro_bot.domain.models.snapshot import Snapshot  # noqa: E402
@@ -33,10 +34,11 @@ class Reading:
     """One decision point's reads of a game, each made once. Jackdaw hands every read
     over as text to parse, and the view (``rl.features.view_from``), its play previews
     and the play order (``rl.ordering.put_in_order``) all read the same state. Only valid
-    until the game moves."""
+    until the game moves. ``unseen``: the cards discarded face down this round, by sort id
+    (``rl.hidden.after_move``)."""
 
-    def __init__(self, game) -> None:
-        self.game = game
+    def __init__(self, game, unseen: frozenset[int] = frozenset()) -> None:
+        self.game, self.unseen = game, unseen
 
     @cached_property
     def bot(self) -> dict:
@@ -80,6 +82,33 @@ class Reading:
         """The round search with the game's rules for this round in force."""
         return RoundSearch.from_snapshot(self.state)
 
+    @cached_property
+    def face_down(self) -> tuple[int, ...]:
+        """The positions of the hand's face-down cards."""
+        return hidden.face_down((self.bot.get("hand") or {}).get("cards") or [])
+
+    @cached_property
+    def piles(self) -> Reading:
+        """The reads the piles are counted from: this one, or one of the game with the cards a
+        player can't know back in the draw pile."""
+        if not self.face_down and not self.unseen:
+            return self
+        return Reading(hidden.with_unknown_in_pile(self.game, self.face_down, self.unseen))
+
+    @cached_property
+    def possible_hands(self) -> list[list]:
+        """The hand, or with face-down cards hands it could be (``hidden.guesses``)."""
+        hand = self.state.hand_cards
+        if not self.face_down:
+            return [hand]
+        piles = self.piles.game
+        pile = adapt_state(augment(piles.bot_view(), snapshot(piles))).deck_cards
+        when = self.state.round
+        return hidden.guesses(
+            hand, self.face_down, pile, self.search.blind_name,
+            any(j.key == "j_pareidolia" for j in self.jokers),
+            f"{self.bot['seed']} {self.bot['round_num']} {when.hands_left} {when.discards_left}")
+
     def shown(self, area: str) -> list[dict]:
         """Per card of the bot view's ``area``, what its description shows now: a joker's
         ``live_values.current_values``, the ``dollars`` Temperance would pay; empty for a
@@ -105,10 +134,11 @@ class Reading:
                 for u, v in zip(up, getattr(self, area))]
 
 
-def enumerate_plays(reading: Reading) -> tuple[list[tuple], int]:
-    """Each legal play best first, as the kernel returns it (``RoundSearch.rows``: hand id
-    in ``kernel.HAND_NAMES``, played cards as bits, scoring card indices, chips, mult,
-    total), and the chips still needed to beat the blind."""
+def enumerate_plays(reading: Reading) -> tuple[list[list[tuple]], int]:
+    """For each of the hands it could be (``Reading.possible_hands``), each legal play best
+    first, as the kernel returns it (``RoundSearch.rows``: hand id in ``kernel.HAND_NAMES``,
+    played cards as bits, scoring card indices, chips, mult, total); and the chips still
+    needed to beat the blind."""
     state = reading.state
     need = max(int(state.current_blind.score - state.round.chips), 0)
-    return reading.search.rows(), need
+    return [reading.search.rows(hand) for hand in reading.possible_hands], need

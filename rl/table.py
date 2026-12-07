@@ -21,10 +21,12 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 
+from jackdaw.engine.actions import GamePhase
 from jackdaw.env.action_space import ActionType, FactoredAction
 from jackdaw.env.rewards import Transition
 
 from rl.features import View
+from rl.hidden import after_move
 from rl.ordering import put_in_order
 from rl.playback import copy_env, env_from_game, env_view, make_env, no_legal_action
 from rl.scoring import Reading
@@ -120,12 +122,14 @@ class Table:
     short, if it was). Steps and points count the whole run, endless mode included."""
 
     def __init__(self, seed: str, env, info: dict, *, reward: Reward | None, endless: bool,
-                 order_plays: bool, steps: int = 0, points: float = 0.0) -> None:
+                 order_plays: bool, steps: int = 0, points: float = 0.0,
+                 unseen: frozenset[int] = frozenset()) -> None:
         self.seed = seed
         self._env, self._info = env, info
         self._reading: Reading | None = None
         self.reward, self.endless, self.order_plays = reward, endless, order_plays
         self.steps, self.points = steps, points
+        self._unseen = unseen  # the cards discarded face down this round
 
     @classmethod
     def start(cls, seed: str, deck: str = DECK, stake: int = STAKE, *,
@@ -151,7 +155,8 @@ class Table:
         points so far: played the same way, both end alike."""
         env, info = copy_env(self._env)
         return Table(self.seed, env, info, reward=self.reward, endless=self.endless,
-                     order_plays=self.order_plays, steps=self.steps, points=self.points)
+                     order_plays=self.order_plays, steps=self.steps, points=self.points,
+                     unseen=self._unseen)
 
     @property
     def game(self):
@@ -171,7 +176,7 @@ class Table:
     def _read(self) -> Reading:
         """The game's reads at this decision point, shared by the view and the play order."""
         if self._reading is None:
-            self._reading = Reading(self.game)
+            self._reading = Reading(self.game, self._unseen)
         return self._reading
 
     def step(self, move: FactoredAction) -> Step:
@@ -180,7 +185,12 @@ class Table:
         if self.order_plays and move.action_type == ActionType.PlayHand:
             move = replace(move, card_target=put_in_order(self.game, move.card_target,
                                                           reading=self._read()))
+        discarding = move.action_type == ActionType.Discard
+        hand = self._read().hand if discarding else ()
         _, terminated, truncated, _, info = self._env.step(move)
+        if discarding or self._unseen:
+            self._unseen = after_move(self._unseen, move.card_target if discarding else (), hand,
+                                      info["game"].phase is GamePhase.SELECTING_HAND)
         t = Transition.from_step(move, terminated, truncated, info)
         earned = self.reward.points(t) if self.reward is not None else 0.0
         self._info, self._reading = info, None

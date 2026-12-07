@@ -9,7 +9,7 @@ game, so training and play see the same numbers.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cache
 
 import numpy as np
@@ -27,6 +27,10 @@ from rl.jackdaw_access import env_view, pack_picks, played_this_round
 
 LEGALITY = "vanilla"
 MAX_FREE_MOVES = DEFAULT_MAX_FREE_MOVES
+
+PILE_COLUMNS = (slice(159, 211), slice(230, 232))
+"""The observation's global columns counted from the piles: the discard pile's cards, and the
+chances of drawing into a flush and a straight."""
 
 D_PACK_EXTRA = 4
 """Per pack card: item id, needs targets, min targets, max targets."""
@@ -232,7 +236,13 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
     cons = np.zeros((n_cons, D_CONS_EXTRA), np.float32)
     for i, item in enumerate(item_ids(obs.consumables[:, 0])):
         cons[i] = targets(game, "consumables", i, item)
-    bot = reading.bot
+    bot, piles = reading.bot, reading.piles.bot
+    if reading.piles is not reading:
+        known = env_view(reading.piles.game, LEGALITY, True)[0].global_context
+        context = obs.global_context.copy()
+        for at in PILE_COLUMNS:
+            context[at] = known[at]
+        obs = replace(obs, global_context=context)
     jokers = reading.jokers
     held = {j.key for j in jokers if not j.debuff}
     play_legal = bool(mask.type_mask[ActionType.PlayHand])
@@ -244,10 +254,12 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
         raise RuntimeError("the bot view's hand or pack differs from the observation's")
     plays, bits = (play_previews(reading) if play_legal
                    else (np.zeros((0, D_PLAY), np.float32), np.zeros(0, np.int64)))
+    hand_sight = np.array(sight["hand"], np.float32).reshape(-1, D_HAND_SIGHT)
+    hand_sight[list(reading.face_down)] = 0.0
     return View(obs, mask, state, tuple(splits), extra, cons, round_facts(game),
                 zeroed_plays(game, mask), hand_extra=hand, pack_card_extra=pack,
                 joker_extra=joker_extras(jokers, aims),
-                glob_extra=np.concatenate([deck_facts(bot), upcoming_boss(bot)]),
+                glob_extra=np.concatenate([deck_facts(bot, piles), upcoming_boss(bot)]),
                 plays=plays, play_bits=bits, run_extra=run_extras(game, bot),
                 joker_live=live_values(reading, "jokers", obs.jokers.shape[0]),
                 cons_live=live_values(reading, "consumables", n_cons),
@@ -255,12 +267,12 @@ def view_from(game, obs: Observation, mask: ActionMask, state: GameState, splits
                 pack_live=live_values(reading, "pack", n_pack),
                 shop_card=shop_cards(bot, obs.shop_cards.shape[0]),
                 run_sight=run_sight(bot),
-                hand_sight=np.array(sight["hand"], np.float32).reshape(-1, D_HAND_SIGHT),
+                hand_sight=hand_sight,
                 cons_item=item_extras(_area(bot, "consumables"), n_cons),
                 pack_item=item_extras(_area(bot, "pack"), n_pack),
                 shop_aim=aims_on_offer(reading, "shop", aims, obs.shop_cards.shape[0]),
                 pack_aim=aims_on_offer(reading, "pack", aims, n_pack),
-                special=np.array(sight["special"], np.int16).reshape(-1, D_SPECIAL))
+                special=np.array(piles["sight"]["special"], np.int16).reshape(-1, D_SPECIAL))
 
 
 def _area(bot: dict, name: str) -> list[dict]:
@@ -463,14 +475,15 @@ def joker_extras(jokers, targets: dict) -> np.ndarray:
     return out
 
 
-def deck_facts(bot: dict) -> np.ndarray:
+def deck_facts(bot: dict, piles: dict) -> np.ndarray:
     """``D_DECK`` columns from the compact view (``jackdaw_access.compact_view``): the draw
     pile's cards by rank and suit and by enhancement, edition and seal, in the tally's order
     (``RANKS`` x ``SUITS``, ``ENHANCEMENTS``, ``EDITIONS``, ``SEALS``), its size and the whole
-    deck's."""
+    deck's. The cards are counted in ``piles``, where the pile also holds the cards a player
+    can't know (``rl.hidden``)."""
     deck = bot["cards"]
     out = np.zeros(D_DECK, np.float32)
-    out[:-2] = deck["tally"]
+    out[:-2] = piles["cards"]["tally"]
     out[:-2] /= 13.0
     out[-2], out[-1] = deck["count"] / 52.0, (deck["limit"] or deck["count"]) / 52.0
     return out
@@ -491,10 +504,27 @@ def upcoming_boss(bot: dict) -> np.ndarray:
 def play_previews(reading) -> tuple[np.ndarray, np.ndarray]:
     """Every legal play as the scoring kernel sees it (the game's round rules: The
     Psychic's five cards, The Eye, The Mouth once a hand is played, Cerulean Bell's
-    forced card), as ``(plays (n, D_PLAY), bits (n,))``. ``reading`` is the decision
-    point's ``rl.scoring.Reading``."""
+    forced card), as ``(plays (n, D_PLAY), bits (n,))``. With face-down cards a play's
+    numbers are its means over the hands it could be, and its hand type the most common.
+    ``reading`` is the decision point's ``rl.scoring.Reading``."""
     from rl.scoring import enumerate_plays
-    rows, need = enumerate_plays(reading)
+    hands, need = enumerate_plays(reading)
+    tables = [_play_table(rows, need) for rows in hands]
+    if len(tables) == 1:
+        return tables[0]
+    every = np.concatenate([plays for plays, _ in tables]).astype(np.float64)
+    bits, at = np.unique(np.concatenate([b for _, b in tables]), return_inverse=True)
+    total, types = np.zeros((len(bits), D_PLAY)), np.zeros((len(bits), len(HAND_TYPES) + 1))
+    np.add.at(total, at, every)
+    np.add.at(types, (at, every[:, 0].astype(np.int64)), 1.0)
+    plays = (total / types.sum(1, keepdims=True)).astype(np.float32)
+    plays[:, 0] = types.argmax(1)
+    best = np.argsort(-plays[:, 3], kind="stable")
+    return plays[best], bits[best]
+
+
+def _play_table(rows: list[tuple], need: int) -> tuple[np.ndarray, np.ndarray]:
+    """The kernel's ``rows`` for one hand as ``play_previews`` returns them."""
     plays = np.zeros((len(rows), D_PLAY), np.float32)
     bits = np.zeros(len(rows), np.int64)
     if rows:

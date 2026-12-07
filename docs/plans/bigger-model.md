@@ -158,6 +158,8 @@ The inputs are in `rl/features.py` (`run_extras`, `live_values`, `shop_cards`) a
 3. Check it on the 5,000 seeds against the teacher.
 4. The 10-hour run from it, with `big160`'s settings.
 
+Result: `inputs-160x3` won 72.82% of the 5,000 seeds against its teacher's 72.88% (-0.06 +/- 0.58 points). The 10-hour run from it is `inputs160`.
+
 ### 6. The rest of the game state
 
 Every field of 995 real game states was changed one at a time, and the changes that left the network's inputs the same were listed. What a player knows and the model didn't is now in `rl/features.py` (`run_sight`, `item_extras`, `aims_on_offer`) and `rl/model.py` (`Policy.pile`):
@@ -171,6 +173,19 @@ Every field of 995 real game states was changed one at a time, and the changes t
 `rl/tests/test_sight.py` repeats the survey on built states. A field no input shows fails it unless the test lists why it needn't be seen. "Seen" means the inputs change, not that the network has learned to use it.
 
 Saved policies load with zero weights on these inputs and play the same moves (100 games each of `big160-u13` and `u98-160x3`). A teacher that can't see them can't show a student how to use them, so learning them is up to PPO, from the step 5 run's last save or from a student of it.
+
+### 7. Face-down cards
+
+Under The House, The Wheel, The Mark and The Fish the inputs gave the face-down cards away: the play scores used their true faces, and the draw pile's counts and draw odds showed which cards were missing. On the 5,000 seeds `big160-u13` won 72.88% with the leak. With it hidden, the change was (+/- one standard error):
+
+- -0.16 +/- 0.19 points when a play with a hidden card has no score
+- -0.08 +/- 0.17 points when it has its average score over cards it could be
+
+3,433 of the 5,000 games met a face-down card. Results measured with the leak therefore stand.
+
+`rl/hidden.py` takes the second way. The piles are counted with the face-down cards, and those discarded face down, back in the draw pile. A play's score is its average over 12 hands drawn from that pile (only face cards under The Mark). A play that includes a face-down card goes in hand order. `rl/tests/test_hidden.py` exchanges a face-down card for another it could be and requires every input to stay the same. A view with face-down cards takes about 6.6 ms instead of 0.6.
+
+`rl.convert` doesn't track cards discarded face down, so its examples count those as known.
 
 ## Open questions
 
